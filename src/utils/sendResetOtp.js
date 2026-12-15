@@ -2,7 +2,7 @@ const nodemailer = require('nodemailer');
 
 const sendResetOtp = async (email, otp) => {
     const emailUser = process.env.EMAIL_USER?.trim();
-    // Remove spaces from Google App Password if present (e.g. "kbrg zrvp uoep nqgv" -> "kbrgzrvpuoepnqgv")
+    // Google App Passwords are shown with spaces; strip them if they were pasted that way.
     const emailPass = process.env.EMAIL_PASS ? process.env.EMAIL_PASS.replace(/\s+/g, '') : '';
 
     if (!emailUser || !emailPass) {

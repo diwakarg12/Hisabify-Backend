@@ -3,6 +3,7 @@ const Group = require('../models/group.model');
 const userAuth = require('../middlewares/userAuth.middleware');
 const User = require('../models/user.model');
 const logEvent = require('../utils/logger');
+const { rateLimit } = require('../middlewares/rateLimit.middleware');
 const groupRouter = express.Router();
 
 groupRouter.post('/create', userAuth, async (req, res) => {
@@ -12,7 +13,18 @@ groupRouter.post('/create', userAuth, async (req, res) => {
             return res.status(401).json({ message: "You are not authorized, please login" });
         }
 
-        const { groupName, description, members = [], dummyMembers = [], categories } = req.body;
+        // Members are never taken from the request: everyone except the creator joins via invitation.
+        const { groupName, description, dummyMembers = [], categories } = req.body || {};
+
+        if (typeof groupName !== 'string' || !groupName.trim() || groupName.length > 100) {
+            return res.status(400).json({ message: "Group name is required (max 100 characters)" });
+        }
+        if (typeof description !== 'string' || description.length > 500) {
+            return res.status(400).json({ message: "Group description must be text (max 500 characters)" });
+        }
+        if (!Array.isArray(dummyMembers) || dummyMembers.some(n => typeof n !== 'string' || !n.trim())) {
+            return res.status(400).json({ message: "Guest member names must be non-empty text" });
+        }
 
         const user = await User.findById(loggedInUser._id);
         if (!user) {
@@ -39,7 +51,7 @@ groupRouter.post('/create', userAuth, async (req, res) => {
             groupName,
             description,
             createdBy: user._id,
-            members: [...members, user._id],
+            members: [user._id],
             dummyMembers: dummyMembers.map(name => ({
                 name,
                 createdBy: user._id
@@ -147,20 +159,31 @@ groupRouter.delete('/remove-dummy/:groupId/:dummyId', userAuth, async (req, res)
     }
 });
 
-groupRouter.get('/searchUser/:query?', userAuth, async (req, res) => {
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const searchLimiter = rateLimit({
+    name: 'search-user',
+    windowMs: 60 * 1000,
+    max: 30,
+    keyFn: (req) => req.user ? String(req.user._id) : null,
+    message: "Too many searches. Please slow down.",
+});
+
+groupRouter.get('/searchUser/:query?', userAuth, searchLimiter, async (req, res) => {
     try {
         const loggedInUser = req.user;
-        const searchQuery = req.params.query || req.query.query || "";
+        const searchQuery = String(req.params.query || req.query.query || "").trim().slice(0, 100);
 
         if (!loggedInUser) {
             return res.status(401).json({ message: "You are not authorized, please login" });
         }
 
-        if (!searchQuery.trim()) {
-            return res.status(200).json({ message: "No query provided", users: [], user: null });
+        if (searchQuery.length < 2) {
+            return res.status(200).json({ message: "Type at least 2 characters to search", users: [], user: null });
         }
 
-        const searchRegex = new RegExp(searchQuery.trim(), "i");
+        // Escape user input so it is matched literally (no regex injection / ReDoS).
+        const searchRegex = new RegExp(escapeRegex(searchQuery), "i");
         const users = await User.find({
             _id: { $ne: loggedInUser._id },
             $or: [
@@ -168,15 +191,16 @@ groupRouter.get('/searchUser/:query?', userAuth, async (req, res) => {
                 { lastName: searchRegex },
                 { email: searchRegex }
             ]
-        }).select("_id firstName lastName email phone gender profile").limit(15);
+        }).select("_id firstName lastName email profile").limit(15);
 
         if (!users || users.length === 0) {
-            return res.status(404).json({ message: "No users found matching query", users: [], user: null });
+            return res.status(200).json({ message: "No users found matching query", users: [], user: null });
         }
 
         res.status(200).json({ message: "Users found successfully", users, user: users[0] });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        console.error("User search failed:", error.message);
+        res.status(500).json({ message: "Search failed, please try again" });
     }
 });
 

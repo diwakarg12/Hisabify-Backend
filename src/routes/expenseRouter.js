@@ -4,39 +4,95 @@ const userAuth = require('../middlewares/userAuth.middleware');
 const Expense = require('../models/expense.model');
 const Group = require('../models/group.model');
 const SplitExpense = require('../models/splitExpense.model');
-const { addExpenseValidation } = require('../utils/apiValidation');
+const { isAllowedImageDataUri } = require('../utils/apiValidation');
+const { assertGroupMember, isGroupMember, isValidId } = require('../utils/groupAccess');
 const cloudinary = require('../config/cloudinary');
 const logEvent = require('../utils/logger');
 const { notifyGroupMembers } = require('../utils/notificationHelper');
 
 const expenseRouter = express.Router();
 
-// ─── Helper: build splitUsers array from request body or group members ──────────
-// Each item in the returned array is { userId?, dummyId?, name? }
-const buildSplitUsers = (splitwith, group) => {
-    if (splitwith && splitwith.length > 0) {
-        // Frontend sends array of { userId } or { dummyId, name }
-        return splitwith;
-    }
-    // Default: split across all real + dummy members of the group
-    const realUsers = group.members.map(id => ({ userId: id }));
-    const dummyUsers = (group.dummyMembers || []).map(d => ({
-        dummyId: d._id,
-        name: d.name
-    }));
-    return [...realUsers, ...dummyUsers];
-};
+const MAX_AMOUNT = 10000000;
 
-// ─── Helper: validate that dummy IDs in splitUsers actually exist in the group ──
-const validateDummyUsers = (splitUsers, group) => {
-    for (const u of splitUsers) {
-        if (u.dummyId) {
-            const exists = (group.dummyMembers || []).some(
-                d => String(d._id) === String(u.dummyId)
-            );
-            if (!exists) throw new Error(`Invalid dummy user: ${u.dummyId}`);
+class HttpError extends Error {
+    constructor(status, message) {
+        super(message);
+        this.status = status;
+    }
+}
+
+// ─── Helper: build splitUsers array from request body or group members ──────────
+// Each item in the returned array is { userId?, dummyId?, name? }.
+// Every real user must be a current group member and every dummy must belong to
+// the group; duplicates are removed.
+const buildSplitUsers = (splitwith, group) => {
+    if (!Array.isArray(splitwith) || splitwith.length === 0) {
+        // Default: split across all real + dummy members of the group
+        const realUsers = group.members.map(id => ({ userId: id }));
+        const dummyUsers = (group.dummyMembers || []).map(d => ({
+            dummyId: d._id,
+            name: d.name
+        }));
+        return [...realUsers, ...dummyUsers];
+    }
+
+    const seen = new Set();
+    const result = [];
+    for (const u of splitwith) {
+        if (u && u.userId) {
+            if (!isValidId(String(u.userId))) {
+                throw new HttpError(400, "Invalid user in split");
+            }
+            if (!isGroupMember(group, u.userId)) {
+                throw new HttpError(400, "Expenses can only be split with members of this group");
+            }
+            const key = `u:${u.userId}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                result.push({ userId: String(u.userId) });
+            }
+        } else if (u && u.dummyId) {
+            const dummy = (group.dummyMembers || []).find(d => String(d._id) === String(u.dummyId));
+            if (!dummy) {
+                throw new HttpError(400, "Invalid guest member in split");
+            }
+            const key = `d:${dummy._id}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                result.push({ dummyId: dummy._id, name: dummy.name });
+            }
+        } else {
+            throw new HttpError(400, "Each split entry needs a userId or dummyId");
         }
     }
+    return result;
+};
+
+// Accept only a new raster image upload or an image already hosted on Cloudinary.
+const resolveReceiptImage = async (receiptImage) => {
+    if (receiptImage === undefined || receiptImage === null || receiptImage === "") return "";
+    if (typeof receiptImage !== 'string') {
+        throw new HttpError(400, "Invalid receipt image");
+    }
+    if (isAllowedImageDataUri(receiptImage)) {
+        const uploadResponse = await cloudinary.uploader.upload(receiptImage);
+        return uploadResponse.secure_url;
+    }
+    if (/^https:\/\/res\.cloudinary\.com\//i.test(receiptImage)) {
+        return receiptImage;
+    }
+    throw new HttpError(400, "Receipt must be an image (PNG, JPEG, WEBP, GIF, AVIF, HEIC, BMP or TIFF)");
+};
+
+const sendError = (res, error) => {
+    if (error instanceof HttpError) {
+        return res.status(error.status).json({ message: error.message });
+    }
+    if (error?.name === 'ValidationError' || error?.name === 'CastError') {
+        return res.status(400).json({ message: error.message });
+    }
+    console.error("Expense route error:", error?.message);
+    return res.status(500).json({ message: "Something went wrong, please try again" });
 };
 
 // ─── Helper: build SplitExpense data from splitUsers and amount ──────────────────
@@ -66,46 +122,59 @@ const addExpenseHandler = async (req, res) => {
             return res.status(401).json({ message: "You are not Authorized, Please Login" });
         }
 
-        const { amount, description, category, createdFor, createdBy, date, receiptImage, splitwith = [] } = req.body;
+        const { amount, description, category, createdBy, date, receiptImage, splitwith = [] } = req.body || {};
         const { groupId } = req.params;
 
-        if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) {
-            return res.status(400).json({ message: "Amount is Required and must be greater than 0" });
+        const numericAmount = Number(amount);
+        if (amount === undefined || amount === null || amount === "" || !Number.isFinite(numericAmount) || numericAmount <= 0 || numericAmount > MAX_AMOUNT) {
+            return res.status(400).json({ message: `Amount is Required and must be between 0 and ${MAX_AMOUNT}` });
         }
 
-        if (!description || !description.trim()) {
+        if (typeof description !== 'string' || !description.trim()) {
             return res.status(400).json({ message: "Description is Required" });
         }
 
-        const group = groupId ? await Group.findById(groupId) : null;
-        if (groupId && !group) {
-            return res.status(404).json({ message: "Group Not Found" });
+        let group = null;
+        if (groupId) {
+            const access = await assertGroupMember(groupId, loggedInUser._id);
+            if (!access.group) {
+                return res.status(access.status).json({ message: access.message });
+            }
+            group = access.group;
+        }
+
+        // Who paid. Personal expenses always belong to the caller; body values are ignored.
+        // For group expenses the "Paid by" choice is accepted only if it is a current member.
+        let payerId = loggedInUser._id;
+        if (group && createdBy && String(createdBy) !== String(loggedInUser._id)) {
+            if (!isValidId(String(createdBy)) || !isGroupMember(group, createdBy)) {
+                return res.status(400).json({ message: "Paid by must be a member of this group" });
+            }
+            payerId = createdBy;
+        }
+
+        // Validate the split before anything is written.
+        const splitUsers = group ? buildSplitUsers(splitwith, group) : null;
+        if (group && splitUsers.length === 0) {
+            return res.status(400).json({ message: "Expense must be split with at least one member" });
         }
 
         const expenseData = {
-            amount: Number(amount),
+            amount: numericAmount,
             description: description.trim(),
-            category: category || 'other',
-            createdFor: createdFor || createdBy || loggedInUser._id,
-            createdBy: createdBy || loggedInUser._id,
-            date: date || new Date().toISOString().split("T")[0],
-            groupId: groupId || null,
-            isPersonal: !groupId,
-            receiptImage: receiptImage || ""
+            category: typeof category === 'string' && category.trim() ? category.trim() : 'other',
+            createdFor: payerId,
+            createdBy: payerId,
+            date: typeof date === 'string' && date ? date : new Date().toISOString().split("T")[0],
+            groupId: group ? group._id : null,
+            isPersonal: !group,
+            receiptImage: await resolveReceiptImage(receiptImage)
         };
-
-        if (receiptImage && receiptImage.startsWith("data:image")) {
-            const uploadResponse = await cloudinary.uploader.upload(receiptImage);
-            expenseData.receiptImage = uploadResponse.secure_url;
-        }
 
         const newExpense = await Expense.create(expenseData);
 
-        let splitExp = null;
         if (group) {
-            const splitUsers = buildSplitUsers(splitwith, group);
-            validateDummyUsers(splitUsers, group);
-            splitExp = await SplitExpense.create(buildSplitData(newExpense._id, splitUsers, Number(amount)));
+            await SplitExpense.create(buildSplitData(newExpense._id, splitUsers, numericAmount));
         }
 
         await logEvent({
@@ -115,12 +184,12 @@ const addExpenseHandler = async (req, res) => {
             targetUser: expenseData.createdFor,
             group: group ? group._id : null,
             expense: newExpense._id,
-            meta: { amount, category, splitsBetween: splitwith },
+            meta: { amount: numericAmount, category: expenseData.category, splitsBetween: splitUsers || [] },
         });
 
-        if (groupId) {
+        if (group) {
             await notifyGroupMembers({
-                groupId,
+                groupId: group._id,
                 senderId: loggedInUser._id,
                 action: 'ADDED',
                 expense: newExpense,
@@ -130,7 +199,7 @@ const addExpenseHandler = async (req, res) => {
         res.status(200).json({ message: "Expense Added successfully", expense: newExpense });
 
     } catch (error) {
-        res.status(500).json({ message: error.message || "Internal Server Error" });
+        return sendError(res, error);
     }
 };
 
@@ -146,19 +215,11 @@ const getAllExpenseHandler = async (req, res) => {
 
         let expenses;
         if (groupId) {
-            if (!mongoose.Types.ObjectId.isValid(groupId)) {
-                return res.status(400).json({ message: "Invalid Group ID format" });
+            const access = await assertGroupMember(groupId, loggedInUser._id);
+            if (!access.group) {
+                return res.status(access.status).json({ message: access.message });
             }
-
-            const group = await Group.findOne({ _id: groupId, isDeleted: false });
-            if (!group) {
-                return res.status(404).json({ message: "Group Not Found" });
-            }
-
-            const isMember = group.members.some(m => String(m) === String(loggedInUser._id));
-            if (!isMember) {
-                return res.status(403).json({ message: "You are not a member of this Group" });
-            }
+            const group = access.group;
 
             expenses = await Expense.find({ groupId: group._id, isPersonal: false, isDeleted: false })
                 .sort({ createdAt: -1 })
@@ -166,8 +227,10 @@ const getAllExpenseHandler = async (req, res) => {
                 .populate("createdFor", "firstName lastName email")
                 .populate("createdBy", "firstName lastName email");
         } else {
+            // Personal expenses belong to their creator only (createdFor was
+            // client-controlled in the past, so it is not trusted here).
             expenses = await Expense.find({
-                $or: [{ createdFor: loggedInUser._id }, { createdBy: loggedInUser._id }],
+                createdBy: loggedInUser._id,
                 isPersonal: true,
                 isDeleted: false
             })
@@ -206,7 +269,7 @@ const getAllExpenseHandler = async (req, res) => {
         res.status(200).json({ message: "Success!", expense: enrichedExpenses });
 
     } catch (error) {
-        res.status(500).json({ message: error.message || "Internal Server Error" });
+        return sendError(res, error);
     }
 };
 
@@ -220,7 +283,11 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
             return res.status(401).json({ message: "You are not Authorized, Please login again" });
         }
 
-        const { description, category, date, receiptImage, splitwith = [] } = req.body;
+        const { description, category, date, receiptImage, splitwith } = req.body || {};
+
+        if (!isValidId(expenseId)) {
+            return res.status(400).json({ message: "Invalid expense ID" });
+        }
 
         const expense = await Expense.findOne({ _id: expenseId, isDeleted: false });
         if (!expense) {
@@ -232,28 +299,39 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
             return res.status(403).json({ message: "You are not authorized to edit this Expense" });
         }
 
-        // PRICE LOCK: Amount cannot be changed after creation!
-        if (description !== undefined) expense.description = description;
-        if (category !== undefined) expense.category = category;
-        if (date !== undefined) expense.date = date;
-
-        if (receiptImage && receiptImage.startsWith("data:image")) {
-            const uploadResponse = await cloudinary.uploader.upload(receiptImage);
-            expense.receiptImage = uploadResponse.secure_url;
+        // Group expenses: the editor must still be a member of a live group.
+        let group = null;
+        if (expense.groupId) {
+            const access = await assertGroupMember(String(expense.groupId), loggedInUser._id);
+            if (!access.group) {
+                return res.status(access.status).json({ message: access.message });
+            }
+            group = access.group;
         }
 
+        // Validate everything before writing. The split is rebuilt only when the
+        // client sends one, so existing custom splits/settlements are not wiped.
+        const splitUsers = group && Array.isArray(splitwith) && splitwith.length > 0
+            ? buildSplitUsers(splitwith, group)
+            : null;
+
+        if (description !== undefined) {
+            if (typeof description !== 'string' || !description.trim()) {
+                return res.status(400).json({ message: "Description is Required" });
+            }
+            expense.description = description.trim();
+        }
+        if (category !== undefined && typeof category === 'string' && category.trim()) expense.category = category.trim();
+        if (date !== undefined && typeof date === 'string' && date) expense.date = date;
+
+        if (receiptImage !== undefined && receiptImage !== expense.receiptImage) {
+            expense.receiptImage = await resolveReceiptImage(receiptImage);
+        }
+
+        // PRICE LOCK: Amount cannot be changed after creation!
         await expense.save();
 
-        // Handle dummy members & splits update using locked expense.amount
-        if (expense.groupId) {
-            const group = await Group.findById(expense.groupId);
-            if (!group) {
-                return res.status(404).json({ message: "Associated group not found" });
-            }
-
-            const splitUsers = buildSplitUsers(splitwith, group);
-            validateDummyUsers(splitUsers, group);
-
+        if (splitUsers) {
             await SplitExpense.findOneAndUpdate(
                 { expenseId, isDeleted: false },
                 buildSplitData(expenseId, splitUsers, expense.amount),
@@ -281,7 +359,7 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
         res.status(200).json({ message: "Expense edited successfully", updatedExpense: expense });
 
     } catch (error) {
-        res.status(500).json({ message: error.message || "Internal Server Error" });
+        return sendError(res, error);
     }
 });
 
@@ -295,6 +373,10 @@ expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
             return res.status(401).json({ message: "You are not Authorized, Please login again" });
         }
 
+        if (!isValidId(expenseId)) {
+            return res.status(400).json({ message: "Invalid expense ID" });
+        }
+
         const expense = await Expense.findOne({ _id: expenseId, isDeleted: false });
         if (!expense) {
             return res.status(404).json({ message: "No expense found to delete" });
@@ -303,6 +385,14 @@ expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
         // Only the creator can delete
         if (expense.createdBy.toString() !== loggedInUser._id.toString()) {
             return res.status(403).json({ message: "You are not allowed to delete this expense" });
+        }
+
+        // Group expenses: the caller must still be a member of a live group.
+        if (expense.groupId) {
+            const access = await assertGroupMember(String(expense.groupId), loggedInUser._id);
+            if (!access.group) {
+                return res.status(access.status).json({ message: access.message });
+            }
         }
 
         expense.isDeleted = true;
@@ -348,7 +438,7 @@ expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
         res.status(200).json({ message: "Expense deleted successfully", expenseId });
 
     } catch (error) {
-        res.status(500).json({ message: error.message || "Internal Server Error" });
+        return sendError(res, error);
     }
 });
 

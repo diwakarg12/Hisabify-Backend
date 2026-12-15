@@ -1,22 +1,23 @@
 const Log = require('../models/log.model');
 const { logValidation } = require('./apiValidation');
 
+// Audit logging is best-effort: a failure here must never turn a successful
+// request (e.g. a signup whose account was already created) into an error.
 const logEvent = async (data) => {
     try {
-        logValidation(data)
+        logValidation(data);
         const { action, description, meta, performedBy, targetUser = null, group = null, expense = null } = data;
-        const log = await Log.create({
-            action: action,
-            description: description,
-            meta: meta,
-            performedBy: performedBy,
-            targetUser: targetUser,
-            group: group,
-            expense: expense
-        })
-        
+        await Log.create({
+            action,
+            description,
+            meta,
+            performedBy,
+            targetUser,
+            group,
+            expense
+        });
     } catch (error) {
-        throw new Error("Log Event Failed: " + error.message);
+        console.error("Log Event Failed:", error.message);
     }
 };
 

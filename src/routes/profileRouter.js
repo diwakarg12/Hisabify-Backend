@@ -5,6 +5,30 @@ const { updateProfileValidation } = require('../utils/apiValidation');
 const logEvent = require('../utils/logger');
 const cloudinary = require('../config/cloudinary');
 const validator = require('validator');
+const bcrypt = require('bcrypt');
+const { rateLimit } = require('../middlewares/rateLimit.middleware');
+
+// Limits password guessing through the current-password check.
+const reauthLimiter = rateLimit({
+    name: 'reauth',
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    keyFn: (req) => req.user ? String(req.user._id) : null,
+    message: "Too many attempts. Please wait a few minutes and try again.",
+});
+
+// Only these fields may be changed through PATCH /profile/update.
+// Email, phone and password have their own protected endpoints.
+const UPDATABLE_FIELDS = ["firstName", "lastName", "dob", "gender", "occupation", "income", "profile"];
+
+// Email/phone changes require the current password so that a stolen session
+// alone cannot be used to take over the account.
+const verifyCurrentPassword = async (userId, currentPassword) => {
+    if (!currentPassword) return false;
+    const withPassword = await User.findById(userId).select('+password');
+    if (!withPassword || !withPassword.password) return false;
+    return bcrypt.compare(String(currentPassword), withPassword.password);
+};
 
 const profileRouter = express.Router();
 profileRouter.get('/view', userAuth, async (req, res) => {
@@ -26,49 +50,39 @@ profileRouter.get('/view', userAuth, async (req, res) => {
     }
 });
 
-profileRouter.get('/user/:email', userAuth, async (req, res) => {
-    try {
-
-        const loggedInUser = req.user;
-        const { email } = req.params;
-        if (!loggedInUser || !loggedInUser._id) {
-            return res.status(401).json({ message: 'You are not Authorized, Please login' })
-        }
-
-        const users = await User.find({
-            email: { $regex: email, $options: 'i' }
-        });
-        if (!users || users.length === 0) {
-            return res.status(404).json({ message: 'No users found with matching email' });
-        }
-
-        res.status(200).json({ message: `You got ${users.length} users`, users: users })
-
-    } catch (error) {
-        res.status(500).json({ message: "Error: ", error: error.message });
-    }
-})
-
 profileRouter.patch('/update', userAuth, async (req, res) => {
     try {
-
         const loggedInUser = req.user;
-        const { profile } = req.body
-        updateProfileValidation(req.body)
         if (!loggedInUser || !loggedInUser._id) {
-            return res.status(404).json({ message: "You are not Authorized, Please login" })
+            return res.status(401).json({ message: "You are not Authorized, Please login" })
         }
-        if (profile && profile.startsWith("data:image")) {
 
+        // Keep only allow-listed fields; anything else in the body is ignored.
+        const updates = {};
+        UPDATABLE_FIELDS.forEach((key) => {
+            if (req.body && req.body[key] !== undefined) updates[key] = req.body[key];
+        });
+
+        // An unchanged avatar URL is not re-validated (older uploads may use formats no longer accepted for new uploads).
+        if (updates.profile !== undefined && updates.profile === loggedInUser.profile) {
+            delete updates.profile;
+        }
+
+        try {
+            updateProfileValidation(updates);
+        } catch (validationError) {
+            return res.status(400).json({ message: validationError.message });
+        }
+
+        if (typeof updates.profile === 'string' && updates.profile.startsWith("data:image")) {
             try {
-                const uploadResponse = await cloudinary.uploader.upload(profile);
-                req.body.profile = uploadResponse.secure_url;
+                const uploadResponse = await cloudinary.uploader.upload(updates.profile);
+                updates.profile = uploadResponse.secure_url;
             } catch (error) {
                 return res.status(400).json({ message: "Error while Uploading the file" })
             }
-        };
+        }
 
-        //logging
         const logData = {
             action: 'PROFILE_UPDATE',
             description: "User Profile Updated Successfully",
@@ -76,26 +90,28 @@ profileRouter.patch('/update', userAuth, async (req, res) => {
             meta: {}
         };
 
-        Object.keys(req.body).forEach(key => {
-            if (key in loggedInUser &&
-                req.body[key] !== undefined &&
-                req.body[key] !== loggedInUser[key]
-            ) {
-                //adding updated data in meta field of logData
-                logData.meta[key] = {
-                    old: loggedInUser[key], new: req.body[key]
-                }
-                //updating user
-                loggedInUser[key] = req.body[key]
+        Object.keys(updates).forEach(key => {
+            if (updates[key] !== loggedInUser[key]) {
+                logData.meta[key] = { old: loggedInUser[key], new: updates[key] };
+                loggedInUser[key] = updates[key];
             }
         });
-        await loggedInUser.save();
+
+        try {
+            await loggedInUser.save();
+        } catch (saveError) {
+            if (saveError.name === 'ValidationError' || saveError.name === 'CastError') {
+                return res.status(400).json({ message: saveError.message });
+            }
+            throw saveError;
+        }
 
         await logEvent(logData)
 
         res.status(200).json({ message: "Profile Data Updated Successfully!", user: loggedInUser })
     } catch (error) {
-        res.status(500).json({ message: "Error: ", error: error.message });
+        console.error("Profile update failed:", error.message);
+        res.status(500).json({ message: "Failed to update profile. Please try again." });
     }
 });
 
@@ -138,12 +154,16 @@ profileRouter.delete('/delete', userAuth, async (req, res) => {
     }
 });
 
-profileRouter.patch('/update-email', userAuth, async (req, res) => {
+profileRouter.patch('/update-email', userAuth, reauthLimiter, async (req, res) => {
     try {
         const loggedInUser = req.user;
-        const { email } = req.body;
+        const { email, currentPassword } = req.body || {};
         if (!loggedInUser || !loggedInUser._id) {
             return res.status(401).json({ message: "You are not Authorized, Please Login" })
+        }
+
+        if (!(await verifyCurrentPassword(loggedInUser._id, currentPassword))) {
+            return res.status(403).json({ message: "Current password is incorrect" });
         }
 
         const normalizedEmail = String(email || '').toLowerCase().trim();
@@ -168,12 +188,16 @@ profileRouter.patch('/update-email', userAuth, async (req, res) => {
     }
 });
 
-profileRouter.patch('/update-phone', userAuth, async (req, res) => {
+profileRouter.patch('/update-phone', userAuth, reauthLimiter, async (req, res) => {
     try {
         const loggedInUser = req.user;
-        const { phone } = req.body;
+        const { phone, currentPassword } = req.body || {};
         if (!loggedInUser || !loggedInUser._id) {
             return res.status(401).json({ message: "You are not Authorized, Please Login" })
+        }
+
+        if (!(await verifyCurrentPassword(loggedInUser._id, currentPassword))) {
+            return res.status(403).json({ message: "Current password is incorrect" });
         }
 
         const phoneStr = String(phone || '').trim();

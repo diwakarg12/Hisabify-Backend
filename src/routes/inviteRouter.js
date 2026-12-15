@@ -4,6 +4,7 @@ const userAuth = require('../middlewares/userAuth.middleware');
 const User = require('../models/user.model');
 const Invitation = require('../models/invitation.model');
 const logEvent = require('../utils/logger');
+const { assertGroupMember, isValidId } = require('../utils/groupAccess');
 const inviteRouter = express.Router();
 
 inviteRouter.post('/send/:groupId', userAuth, async (req, res) => {
@@ -15,6 +16,10 @@ inviteRouter.post('/send/:groupId', userAuth, async (req, res) => {
 
         if (!loggedInUser) {
             return res.status(401).json({ message: "You are not Authorized, Please Login" })
+        }
+
+        if (!isValidId(groupId) || !isValidId(String(invitedTo || ''))) {
+            return res.status(400).json({ message: "Invalid group or user" });
         }
 
         const group = await Group.findOne({ _id: groupId, isDeleted: false });
@@ -33,7 +38,7 @@ inviteRouter.post('/send/:groupId', userAuth, async (req, res) => {
             return res.status(404).json({ message: "No User Found" });
         }
 
-        if (group.members.includes(user._id)) {
+        if (group.members.some(m => String(m) === String(user._id))) {
             return res.status(400).json({ message: "User already present in the group" })
             // throw new Error("User already present in the group");
         }
@@ -66,7 +71,8 @@ inviteRouter.post('/send/:groupId', userAuth, async (req, res) => {
         res.status(200).json({ message: `You have Invited ${user.firstName} successfully!`, invitation: invite })
 
     } catch (error) {
-        res.status(500).json({ message: "Error: ", error: error.message })
+        console.error("Send invitation failed:", error.message);
+        res.status(500).json({ message: "Could not send invitation, please try again" })
     }
 });
 
@@ -92,7 +98,8 @@ inviteRouter.get('/view/received-request', userAuth, async (req, res) => {
         res.status(200).json({ message: `You have Received ${receivedInvitations.length} invitations`, receivedInvitations: receivedInvitations });
 
     } catch (error) {
-        res.status(500).json({ message: "Error: ", error: error })
+        console.error("Invitation fetch failed:", error.message);
+        res.status(500).json({ message: "Could not load invitations, please try again" })
     }
 });
 
@@ -105,7 +112,12 @@ inviteRouter.get('/view/sent-request/:groupId', userAuth, async (req, res) => {
             return res.status(401).json({ message: "You are not Authorized, Please login" })
         }
 
-        const sentInvitations = await Invitation.find({ groupId: groupId, status: 'pending' })
+        const access = await assertGroupMember(groupId, loggedInUser._id);
+        if (!access.group) {
+            return res.status(access.status).json({ message: access.message });
+        }
+
+        const sentInvitations = await Invitation.find({ groupId: access.group._id, status: 'pending' })
             .populate('groupId', "groupName")
             .populate('invitedTo', "firstName lastName email profile");
 
@@ -119,7 +131,8 @@ inviteRouter.get('/view/sent-request/:groupId', userAuth, async (req, res) => {
         res.status(200).json({ message: `You have Received ${sentInvitations.length} invitations`, sentInvitations: sentInvitations });
 
     } catch (error) {
-        res.status(500).json({ message: "Error: ", error: error })
+        console.error("Invitation fetch failed:", error.message);
+        res.status(500).json({ message: "Could not load invitations, please try again" })
     }
 });
 
@@ -131,7 +144,16 @@ inviteRouter.post('/review/:status/:requestId/:groupId', userAuth, async (req, r
             return res.status(401).json({ message: "You are not Authorized, Please Login" })
         }
 
-        const { status, requestId, groupId } = req.params;
+        // The :groupId URL segment is kept for client compatibility but never trusted:
+        // the group always comes from the invitation itself.
+        const { status, requestId } = req.params;
+        if (!["accepted", "rejected", "cancelled"].includes(status)) {
+            return res.status(400).json({ message: "Invalid status" });
+        }
+        if (!isValidId(requestId)) {
+            return res.status(400).json({ message: "Invalid invitation" });
+        }
+
         const invitation = await Invitation.findById(requestId);
         if (!invitation) {
             return res.status(404).json({ message: "Invitation not found" });
@@ -141,7 +163,7 @@ inviteRouter.post('/review/:status/:requestId/:groupId', userAuth, async (req, r
             return res.status(400).json({ message: "Invitation already processed" });
         }
 
-        const group = await Group.findById(groupId);
+        const group = await Group.findOne({ _id: invitation.groupId, isDeleted: false });
         if (!group) {
             return res.status(404).json({ message: "Group not found" });
         }
@@ -156,7 +178,7 @@ inviteRouter.post('/review/:status/:requestId/:groupId', userAuth, async (req, r
 
             if (status === 'accepted') {
 
-                await Group.findByIdAndUpdate(groupId, { $addToSet: { members: loggedInUser._id } });
+                await Group.findByIdAndUpdate(group._id, { $addToSet: { members: loggedInUser._id } });
                 // await Invitation.findByIdAndDelete(requestId);
 
             }
@@ -199,7 +221,8 @@ inviteRouter.post('/review/:status/:requestId/:groupId', userAuth, async (req, r
         res.status(200).json({ message: `You have ${status} the Invitation of Group ${group.groupName}`, requestId, status })
 
     } catch (error) {
-        res.status(500).json({ message: error.message || "Internal Server Error", })
+        console.error("Invitation review failed:", error.message);
+        res.status(500).json({ message: "Something went wrong, please try again" })
     }
 });
 

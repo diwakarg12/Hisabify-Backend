@@ -42,7 +42,7 @@ const signupValidation = (data) => {
     } else if (!gender || !allowedGender.includes(String(gender).toLowerCase())) {
         throw new Error("Invalid gender selected. Please select Male, Female, or Other");
     } else if (!password || !validator.isStrongPassword(String(password))) {
-        throw new Error("Password must be at least 8 characters long and contain uppercase, lowercase, numbers, and special characters.");
+        throw new Error(STRONG_PASSWORD_MESSAGE);
     } else if (parsedDob) {
         isValidDOB(parsedDob);
     }
@@ -70,16 +70,22 @@ const updatePasswordValidation = (data) => {
     }
 };
 
+// Raster formats only. SVG/EPS/PDF are excluded because they can carry scripts.
+const ALLOWED_IMAGE_DATA_URI = /^data:image\/(png|jpe?g|webp|gif|avif|heic|heif|bmp|tiff?);base64,/i;
+const isAllowedImageDataUri = (str) => typeof str === 'string' && ALLOWED_IMAGE_DATA_URI.test(str);
+
+const STRONG_PASSWORD_MESSAGE = "Password must be at least 8 characters long and contain uppercase, lowercase, numbers, and special characters.";
+
 const isValidImageUrlOrBase64 = (str) => {
+    if (typeof str !== 'string') return false;
     const imageExtensions = [
-        'jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg', 'avif', 'ico', 'tiff', 'tif', 'heic', 'heif', 'jfif', 'pjpeg', 'pjp', 'raw', 'eps'
+        'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'heic', 'heif', 'bmp', 'tif', 'tiff'
     ];
 
     const imageRegex = new RegExp(`\\.(${imageExtensions.join('|')})$`, 'i');
     const isImageUrl = validator.isURL(str, { require_protocol: true }) && imageRegex.test(str);
 
-    const base64Regex = /^data:image\/(jpg|jpeg|png|gif|bmp|webp|svg|avif|ico|tiff|tif|heic|heif|jfif|pjpeg|pjp|raw|eps);base64,/i;
-    const isBase64 = base64Regex.test(str);
+    const isBase64 = isAllowedImageDataUri(str);
 
     return isImageUrl || isBase64;
 };
@@ -93,14 +99,14 @@ const updateProfileValidation = (data) => {
 
     if (!isUpdatable) {
         throw new Error("Invalid update request");
-    } else if (firstName && !validator.isLength(firstName, { min: 3, max: 20 })) {
+    } else if (firstName !== undefined && !validator.isLength(String(firstName).trim(), { min: 3, max: 20 })) {
         throw new Error("FirstName should be between 3 to 20 characters");
-    } else if (lastName && !validator.isLength(lastName, { min: 3, max: 20 })) {
+    } else if (lastName !== undefined && lastName !== null && lastName !== "" && !validator.isLength(String(lastName).trim(), { min: 3, max: 20 })) {
         throw new Error("LastName should be between 3 to 20 characters");
     } else if (income && !validator.isNumeric(income.toString())) {
         throw new Error("Income is not valid");
-    } else if (occupation === undefined || occupation === null || occupation === "") {
-        throw new Error("Occupation is required");
+    } else if (occupation !== undefined && occupation !== null && !validator.isLength(String(occupation), { max: 50 })) {
+        throw new Error("Occupation should be at most 50 characters");
     } else if (gender && !allowedGender.includes(gender.toLowerCase())) {
         throw new Error("Invalid gender");
     } else if (profile && !isValidImageUrlOrBase64(profile)) {
@@ -164,6 +170,8 @@ const logValidation = (data) => {
 }
 
 module.exports = {
+    STRONG_PASSWORD_MESSAGE,
+    isAllowedImageDataUri,
     signupValidation,
     loginValidation,
     updatePasswordValidation,

@@ -2,15 +2,16 @@ const mongoose = require('mongoose');
 
 const userSchema = new mongoose.Schema({
     firstName: {
-        type: String,
-        require: [true, "firstName is requireed"]
+        // Enforced by signup/profile validation rather than the schema, so
+        // saving older accounts that lack it (e.g. during password reset) never fails.
+        type: String
     },
     lastName: {
         type: String
     },
     email: {
         type: String,
-        require: [true, "Email is Required"],
+        required: [true, "Email is Required"],
         unique: true,
         lowercase: true,
         trim: true
@@ -37,15 +38,28 @@ const userSchema = new mongoose.Schema({
     },
     password: {
         type: String,
-        require: [true, "Password is Required"]
+        required: [true, "Password is Required"],
+        select: false
     },
     resetOtp: {
         type: String,
-        default: null
+        default: null,
+        select: false
     },
     resetOtpExpiry: {
         type: Date,
-        default: null
+        default: null,
+        select: false
+    },
+    resetOtpAttempts: {
+        type: Number,
+        default: 0,
+        select: false
+    },
+    // Bumped to invalidate every JWT issued before (e.g. after a password reset).
+    tokenVersion: {
+        type: Number,
+        default: 0
     },
     income: {
         type: Number,
@@ -57,6 +71,15 @@ const userSchema = new mongoose.Schema({
         default: "Not Assigned"
     }
 }, { timestamps: true });
+
+// Never serialise secrets, even if a query explicitly selected them.
+const SENSITIVE_FIELDS = ['password', 'resetOtp', 'resetOtpExpiry', 'resetOtpAttempts', 'tokenVersion', '__v'];
+const stripSensitive = (doc, ret) => {
+    SENSITIVE_FIELDS.forEach((field) => delete ret[field]);
+    return ret;
+};
+userSchema.set('toJSON', { transform: stripSensitive });
+userSchema.set('toObject', { transform: stripSensitive });
 
 userSchema.index({ firstName: 1 });
 userSchema.index({ lastName: 1 });

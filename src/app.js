@@ -4,12 +4,16 @@ require('dns').setDefaultResultOrder('ipv4first');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 require('dotenv').config();
 
+const { checkEnv, isProduction } = require('./config/env');
+checkEnv();
+
 const express = require('express');
+const securityHeaders = require('./middlewares/securityHeaders.middleware');
 const connectDB = require('./config/db');
 const cookieParser = require('cookie-parser');
 const cors = require('cors');
 
-const authRouter = require('../src/routes/authRouter');
+const authRouter = require('./routes/authRouter');
 const profileRouter = require('./routes/profileRouter');
 const groupRouter = require('./routes/groupRouter');
 const inviteRouter = require('./routes/inviteRouter');
@@ -19,44 +23,49 @@ const notificationRouter = require('./routes/notificationRouter');
 
 const app = express();
 
+// Vercel sits in front of the app: trust its proxy so req.ip is the real client
+// IP (needed for rate limiting) rather than the load balancer's address.
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use(securityHeaders);
+
 const allowedOrigins = process.env.CLIENT_URL
-    ? process.env.CLIENT_URL.split(',').map(url => url.trim())
+    ? process.env.CLIENT_URL.split(',').map(url => url.trim()).filter(Boolean)
     : [];
 
-const defaultOrigins = [
-    'http://localhost:5173',
-    'http://localhost:5174',
-    'http://localhost:3000',
-    'http://127.0.0.1:5173',
-    'http://127.0.0.1:5174',
+const productionOrigins = [
     'https://hisabify-app.vercel.app',
     'https://hisabify.vercel.app'
 ];
 
-app.use(express.json({ limit: "10mb" }));
-app.use(cookieParser());
+// Optional pattern for this project's own Vercel preview deployments, e.g.
+// ^https://hisabify-[a-z0-9-]+-myteam\.vercel\.app$
+let previewOriginRegex = null;
+if (process.env.CORS_PREVIEW_REGEX) {
+    try {
+        previewOriginRegex = new RegExp(process.env.CORS_PREVIEW_REGEX);
+    } catch (error) {
+        console.error('CORS_PREVIEW_REGEX is not a valid regular expression; preview origins are disabled.');
+    }
+}
+
+const localOriginRegex = /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/;
+
+const isAllowedOrigin = (origin) => {
+    if (allowedOrigins.includes(origin) || productionOrigins.includes(origin)) return true;
+    if (previewOriginRegex && previewOriginRegex.test(origin)) return true;
+    // Local development (localhost and LAN devices) only outside production.
+    if (!isProduction && localOriginRegex.test(origin)) return true;
+    return false;
+};
 
 const corsOptions = {
     origin: (origin, callback) => {
-        // Allow non-browser calls (like mobile apps, curl, Postman)
+        // Requests without an Origin header (curl, Postman, server-to-server) are
+        // not subject to CORS. Browsers always send Origin on cross-site requests,
+        // so this does not let another website call the API with a user's cookie.
         if (!origin) return callback(null, true);
-
-        // Allow configured CLIENT_URL origins & defaults
-        if (allowedOrigins.includes(origin) || defaultOrigins.includes(origin)) {
-            return callback(null, true);
-        }
-
-        // Allow any localhost, 127.0.0.1, or local Wi-Fi IP (192.168.x.x, 10.x.x.x, 172.x.x.x)
-        if (/^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(origin)) {
-            return callback(null, true);
-        }
-
-        // Allow Vercel preview or production deployments
-        if (/^https:\/\/.*\.vercel\.app$/.test(origin)) {
-            return callback(null, true);
-        }
-
-        return callback(null, false);
+        return callback(null, isAllowedOrigin(origin));
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -65,6 +74,10 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
+
+// Body parsing after CORS, so parse errors (400/413) are still readable by the browser.
+app.use(express.json({ limit: "10mb" }));
+app.use(cookieParser());
 
 let isConnected = false;
 
@@ -96,6 +109,24 @@ app.use('/notification', notificationRouter);
 
 app.get('/', (req, res) => {
     res.status(200).json({ message: 'API running 🚀' });
+});
+
+// Unknown routes: JSON 404 instead of Express's HTML page.
+app.use((req, res) => {
+    res.status(404).json({ message: 'Route not found' });
+});
+
+// Last-resort error handler: malformed JSON → 400, anything else → 500 without internals.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+    if (err?.type === 'entity.parse.failed') {
+        return res.status(400).json({ message: 'Malformed JSON in request body' });
+    }
+    if (err?.type === 'entity.too.large') {
+        return res.status(413).json({ message: 'Request body is too large' });
+    }
+    console.error('Unhandled error:', err?.message);
+    return res.status(500).json({ message: 'Something went wrong, please try again' });
 });
 
 if (process.env.NODE_ENV !== "production") {
