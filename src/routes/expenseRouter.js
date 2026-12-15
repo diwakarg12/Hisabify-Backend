@@ -1,4 +1,3 @@
-const mongoose = require('mongoose');
 const express = require('express');
 const userAuth = require('../middlewares/userAuth.middleware');
 const Expense = require('../models/expense.model');
@@ -8,7 +7,20 @@ const { isAllowedImageDataUri } = require('../utils/apiValidation');
 const { assertGroupMember, isGroupMember, isValidId } = require('../utils/groupAccess');
 const cloudinary = require('../config/cloudinary');
 const logEvent = require('../utils/logger');
-const { notifyGroupMembers } = require('../utils/notificationHelper');
+const { notifyGroupMembers, fullName } = require('../utils/notificationHelper');
+const User = require('../models/user.model');
+const Notification = require('../models/notification.model');
+const {
+    PartyError,
+    partyFromInput,
+    sameParty,
+    resolvePayer,
+    resolveType,
+    resolveSettlementTo,
+    enrichGroupExpenses,
+    canModifyExpense,
+    idStr,
+} = require('../utils/expenseParties');
 
 const expenseRouter = express.Router();
 
@@ -85,7 +97,7 @@ const resolveReceiptImage = async (receiptImage) => {
 };
 
 const sendError = (res, error) => {
-    if (error instanceof HttpError) {
+    if (error instanceof HttpError || error instanceof PartyError) {
         return res.status(error.status).json({ message: error.message });
     }
     if (error?.name === 'ValidationError' || error?.name === 'CastError') {
@@ -113,7 +125,77 @@ const buildSplitData = (expenseId, splitUsers, amount) => {
     };
 };
 
-// ─── ADD EXPENSE ──────────────────────────────────────────────────────────────────
+// ─── Helpers for responses and notifications ────────────────────────────────────
+
+// Loads one group expense in exactly the shape GET /getAllExpense returns,
+// so the client can insert it without refetching.
+const loadEnrichedGroupExpense = async (expenseId, group) => {
+    const rawRow = await Expense.findById(expenseId).lean();
+    if (!rawRow) return null;
+    rawRow.__rawRefs = { createdBy: rawRow.createdBy, createdFor: rawRow.createdFor };
+    const row = await Expense.populate(rawRow, [
+        { path: "createdFor", select: "firstName lastName email" },
+        { path: "createdBy", select: "firstName lastName email" },
+    ]);
+    const split = await SplitExpense.findOne({ expenseId, isDeleted: false })
+        .lean()
+        .populate("splits.user", "firstName lastName email")
+        .populate("splitBetween.user", "firstName lastName email");
+    const [enriched] = await enrichGroupExpenses([{ ...row, splitInfo: split || null }], group);
+    return enriched;
+};
+
+// Display name of a stored/resolved party (member or guest).
+const partyName = async (party, group) => {
+    if (!party) return 'Someone';
+    if (party.dummyId) {
+        const guest = (group.dummyMembers || []).find(d => String(d._id) === String(party.dummyId));
+        return guest?.name || party.name || 'A guest';
+    }
+    const user = party.user ? await User.findById(party.user).select('firstName lastName').lean() : null;
+    return user ? fullName(user) : 'A former member';
+};
+
+// When the recorder and the payer are different people and one of them edits
+// or deletes the record, the other one gets a personal notification.
+const counterpartNotice = async ({ expense, group, actor, verb, payer, isSettlement }) => {
+    const recorderId = idStr(expense.createdBy);
+    const payerUserId = idStr(payer.user);
+    const actorId = String(actor._id);
+    const actorName = fullName(actor);
+    const what = isSettlement ? 'settlement' : `expense "${expense.description}"`;
+    const amount = `₹${expense.amount}`;
+
+    // Recorder acted on someone else's expense → tell the payer.
+    if (actorId === recorderId && payerUserId && payerUserId !== actorId) {
+        const payerName = await partyName(payer, group);
+        return {
+            userId: payerUserId,
+            title: `Your ${isSettlement ? 'settlement' : 'expense'} was ${verb} in ${group.groupName}`,
+            message: `${payerName}'s ${what} (${amount}) was ${verb} by ${actorName}`,
+        };
+    }
+    // Payer acted on a record someone else added → tell the recorder.
+    if (actorId === payerUserId && recorderId && recorderId !== actorId) {
+        return {
+            userId: recorderId,
+            title: `A ${isSettlement ? 'settlement' : 'expense'} you added was ${verb} in ${group.groupName}`,
+            message: `${actorName} ${verb} their ${what} (${amount}) that you added`,
+        };
+    }
+    return null;
+};
+
+const settlementNames = async (fromParty, toParty, group) => ({
+    fromName: await partyName(fromParty, group),
+    toName: await partyName(toParty, group),
+});
+
+// ─── ADD EXPENSE / SETTLEMENT ────────────────────────────────────────────────────
+// Body: amount, description, category, date, receiptImage,
+//   paidBy: { userId } | { dummyId }   (older clients send createdBy = payer id)
+//   splitwith: [{ userId } | { dummyId }]        (expenses)
+//   type: 'settlement', settlementTo: { userId } | { dummyId }   (settlements)
 const addExpenseHandler = async (req, res) => {
     try {
         const loggedInUser = req.user;
@@ -122,7 +204,8 @@ const addExpenseHandler = async (req, res) => {
             return res.status(401).json({ message: "You are not Authorized, Please Login" });
         }
 
-        const { amount, description, category, createdBy, date, receiptImage, splitwith = [] } = req.body || {};
+        const { amount, description, category, createdBy, date, receiptImage, splitwith = [], paidBy, settlementTo } = req.body || {};
+        const type = req.body?.type === 'settlement' ? 'settlement' : 'expense';
         const { groupId } = req.params;
 
         const numericAmount = Number(amount);
@@ -130,7 +213,8 @@ const addExpenseHandler = async (req, res) => {
             return res.status(400).json({ message: `Amount is Required and must be between 0 and ${MAX_AMOUNT}` });
         }
 
-        if (typeof description !== 'string' || !description.trim()) {
+        const note = typeof description === 'string' ? description.trim() : '';
+        if (type === 'expense' && !note) {
             return res.status(400).json({ message: "Description is Required" });
         }
 
@@ -143,33 +227,51 @@ const addExpenseHandler = async (req, res) => {
             group = access.group;
         }
 
-        // Who paid. Personal expenses always belong to the caller; body values are ignored.
-        // For group expenses the "Paid by" choice is accepted only if it is a current member.
-        let payerId = loggedInUser._id;
-        if (group && createdBy && String(createdBy) !== String(loggedInUser._id)) {
-            if (!isValidId(String(createdBy)) || !isGroupMember(group, createdBy)) {
-                return res.status(400).json({ message: "Paid by must be a member of this group" });
-            }
-            payerId = createdBy;
+        if (type === 'settlement' && !group) {
+            return res.status(400).json({ message: "A settlement must belong to a group" });
         }
 
-        // Validate the split before anything is written.
-        const splitUsers = group ? buildSplitUsers(splitwith, group) : null;
-        if (group && splitUsers.length === 0) {
-            return res.status(400).json({ message: "Expense must be split with at least one member" });
+        // Who paid. Personal expenses: always the caller. Group: a current
+        // member or guest; older clients send the payer's user id as createdBy.
+        let payer = { user: loggedInUser._id, dummyId: null, name: null };
+        if (group) {
+            const payerInput = paidBy || (createdBy ? { userId: createdBy } : { userId: String(loggedInUser._id) });
+            payer = partyFromInput(group, payerInput, type === 'settlement' ? 'Payer' : 'Paid by');
+        }
+
+        let receiver = null;
+        let splitUsers = null;
+        if (type === 'settlement') {
+            receiver = partyFromInput(group, settlementTo, 'Receiver');
+            if (sameParty(payer, receiver)) {
+                return res.status(400).json({ message: "Payer and receiver must be different people" });
+            }
+            splitUsers = [receiver.user ? { userId: String(receiver.user) } : { dummyId: receiver.dummyId, name: receiver.name }];
+        } else if (group) {
+            splitUsers = buildSplitUsers(splitwith, group);
+            if (splitUsers.length === 0) {
+                return res.status(400).json({ message: "Expense must be split with at least one member" });
+            }
         }
 
         const expenseData = {
             amount: numericAmount,
-            description: description.trim(),
-            category: typeof category === 'string' && category.trim() ? category.trim() : 'other',
-            createdFor: payerId,
-            createdBy: payerId,
+            description: note || 'Settlement',
+            category: type === 'settlement'
+                ? 'settlement'
+                : (typeof category === 'string' && category.trim() ? category.trim() : 'other'),
+            createdBy: loggedInUser._id,
+            createdFor: payer.user || null,
             date: typeof date === 'string' && date ? date : new Date().toISOString().split("T")[0],
             groupId: group ? group._id : null,
             isPersonal: !group,
-            receiptImage: await resolveReceiptImage(receiptImage)
+            receiptImage: type === 'settlement' ? "" : await resolveReceiptImage(receiptImage),
         };
+        if (group) {
+            expenseData.type = type;
+            expenseData.paidBy = payer;
+            if (receiver) expenseData.settlementTo = receiver;
+        }
 
         const newExpense = await Expense.create(expenseData);
 
@@ -178,25 +280,34 @@ const addExpenseHandler = async (req, res) => {
         }
 
         await logEvent({
-            action: !groupId ? 'PERSONAL_EXPENSE_ADDED' : 'GROUP_EXPENSE_ADDED',
-            description: !groupId ? 'Personal expense added successfully' : 'Group expense added successfully',
+            action: !group ? 'PERSONAL_EXPENSE_ADDED' : (type === 'settlement' ? 'GROUP_SETTLEMENT_ADDED' : 'GROUP_EXPENSE_ADDED'),
+            description: !group ? 'Personal expense added successfully' : `Group ${type} added successfully`,
             performedBy: loggedInUser._id,
-            targetUser: expenseData.createdFor,
+            targetUser: payer.user || null,
             group: group ? group._id : null,
             expense: newExpense._id,
-            meta: { amount: numericAmount, category: expenseData.category, splitsBetween: splitUsers || [] },
+            meta: { amount: numericAmount, category: expenseData.category, type, paidBy: payer, settlementTo: receiver, splitsBetween: splitUsers || [] },
         });
 
-        if (group) {
-            await notifyGroupMembers({
-                groupId: group._id,
-                senderId: loggedInUser._id,
-                action: 'ADDED',
-                expense: newExpense,
-            });
+        if (!group) {
+            return res.status(200).json({ message: "Expense Added successfully", expense: newExpense });
         }
 
-        res.status(200).json({ message: "Expense Added successfully", expense: newExpense });
+        const payerIsSender = payer.user && String(payer.user) === String(loggedInUser._id);
+        await notifyGroupMembers({
+            groupId: group._id,
+            senderId: loggedInUser._id,
+            action: 'ADDED',
+            expense: newExpense,
+            payerName: payerIsSender ? null : await partyName(payer, group),
+            settlement: type === 'settlement' ? await settlementNames(payer, receiver, group) : null,
+        });
+
+        const enriched = await loadEnrichedGroupExpense(newExpense._id, group);
+        res.status(200).json({
+            message: type === 'settlement' ? "Settlement recorded successfully" : "Expense Added successfully",
+            expense: enriched,
+        });
 
     } catch (error) {
         return sendError(res, error);
@@ -214,18 +325,22 @@ const getAllExpenseHandler = async (req, res) => {
         }
 
         let expenses;
+        let group = null;
         if (groupId) {
             const access = await assertGroupMember(groupId, loggedInUser._id);
             if (!access.group) {
                 return res.status(access.status).json({ message: access.message });
             }
-            const group = access.group;
+            group = access.group;
 
-            expenses = await Expense.find({ groupId: group._id, isPersonal: false, isDeleted: false })
+            const raw = await Expense.find({ groupId: group._id, isPersonal: false, isDeleted: false })
                 .sort({ createdAt: -1 })
-                .lean()
-                .populate("createdFor", "firstName lastName email")
-                .populate("createdBy", "firstName lastName email");
+                .lean();
+            raw.forEach(e => { e.__rawRefs = { createdBy: e.createdBy, createdFor: e.createdFor }; });
+            expenses = await Expense.populate(raw, [
+                { path: "createdFor", select: "firstName lastName email" },
+                { path: "createdBy", select: "firstName lastName email" },
+            ]);
         } else {
             // Personal expenses belong to their creator only (createdFor was
             // client-controlled in the past, so it is not trusted here).
@@ -261,10 +376,16 @@ const getAllExpenseHandler = async (req, res) => {
             }
         });
 
-        const enrichedExpenses = expenses.map(exp => ({
+        let enrichedExpenses = expenses.map(exp => ({
             ...exp,
             splitInfo: exp._id ? splitMap[exp._id.toString()] || null : null
         }));
+
+        // Group rows also carry paidBy / type / settlementTo / addedBy,
+        // resolved for legacy documents that predate these fields.
+        if (group) {
+            enrichedExpenses = await enrichGroupExpenses(enrichedExpenses, group);
+        }
 
         res.status(200).json({ message: "Success!", expense: enrichedExpenses });
 
@@ -273,59 +394,115 @@ const getAllExpenseHandler = async (req, res) => {
     }
 };
 
-// ─── EDIT EXPENSE ─────────────────────────────────────────────────────────────────
+// Loads an expense the caller may modify (edit/delete). Returns
+// { expense, group } or sends the error response and returns null.
+const loadModifiableExpense = async (req, res, verb) => {
+    const { expenseId } = req.params;
+    if (!isValidId(expenseId)) {
+        res.status(400).json({ message: "Invalid expense ID" });
+        return null;
+    }
+
+    const expense = await Expense.findOne({ _id: expenseId, isDeleted: false });
+    if (!expense) {
+        res.status(404).json({ message: verb === 'delete' ? "No expense found to delete" : "No expense found" });
+        return null;
+    }
+
+    const me = req.user._id;
+
+    // Personal expenses: only their owner.
+    if (!expense.groupId) {
+        if (String(expense.createdBy) !== String(me)) {
+            res.status(403).json({ message: `You are not allowed to ${verb} this expense` });
+            return null;
+        }
+        return { expense, group: null };
+    }
+
+    // Group expenses: caller must be a member of a live group, and be the
+    // recorder or the payer (owner only when neither is still in the group).
+    const access = await assertGroupMember(String(expense.groupId), me);
+    if (!access.group) {
+        res.status(access.status).json({ message: access.message });
+        return null;
+    }
+    const permission = canModifyExpense(expense, access.group, me);
+    if (!permission.allowed) {
+        res.status(403).json({ message: `Only the person who added or paid this can ${verb} it` });
+        return null;
+    }
+    return { expense, group: access.group };
+};
+
+// ─── EDIT EXPENSE / SETTLEMENT ────────────────────────────────────────────────────
 expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
     try {
         const loggedInUser = req.user;
-        const { expenseId } = req.params;
-
         if (!loggedInUser || !loggedInUser._id) {
             return res.status(401).json({ message: "You are not Authorized, Please login again" });
         }
 
-        const { description, category, date, receiptImage, splitwith } = req.body || {};
+        const loaded = await loadModifiableExpense(req, res, 'edit');
+        if (!loaded) return;
+        const { expense, group } = loaded;
+        const { expenseId } = req.params;
+        const { description, category, date, receiptImage, splitwith, paidBy, settlementTo } = req.body || {};
 
-        if (!isValidId(expenseId)) {
-            return res.status(400).json({ message: "Invalid expense ID" });
+        // Resolve the current state (legacy docs have no paidBy/type stored).
+        const currentSplit = group ? await SplitExpense.findOne({ expenseId, isDeleted: false }).lean() : null;
+        const type = group ? resolveType(expense, currentSplit) : 'expense';
+        const previousPayer = group ? resolvePayer(expense, group) : null;
+
+        // Validate everything before writing.
+        let newPayer = previousPayer;
+        if (group && paidBy) {
+            newPayer = partyFromInput(group, paidBy, type === 'settlement' ? 'Payer' : 'Paid by');
         }
 
-        const expense = await Expense.findOne({ _id: expenseId, isDeleted: false });
-        if (!expense) {
-            return res.status(404).json({ message: "No expense found" });
-        }
-
-        // Only the user who created the expense can edit it
-        if (expense.createdBy.toString() !== loggedInUser._id.toString()) {
-            return res.status(403).json({ message: "You are not authorized to edit this Expense" });
-        }
-
-        // Group expenses: the editor must still be a member of a live group.
-        let group = null;
-        if (expense.groupId) {
-            const access = await assertGroupMember(String(expense.groupId), loggedInUser._id);
-            if (!access.group) {
-                return res.status(access.status).json({ message: access.message });
+        let newReceiver = null;
+        let splitUsers = null;
+        if (type === 'settlement') {
+            newReceiver = settlementTo
+                ? partyFromInput(group, settlementTo, 'Receiver')
+                : resolveSettlementTo(expense, currentSplit);
+            if (!newReceiver || sameParty(newPayer, newReceiver)) {
+                return res.status(400).json({ message: "Payer and receiver must be different people" });
             }
-            group = access.group;
+            if (settlementTo) {
+                splitUsers = [newReceiver.user ? { userId: String(newReceiver.user) } : { dummyId: newReceiver.dummyId, name: newReceiver.name }];
+            }
+        } else if (group && Array.isArray(splitwith) && splitwith.length > 0) {
+            // The split is rebuilt only when the client sends one, so existing
+            // custom splits are not wiped.
+            splitUsers = buildSplitUsers(splitwith, group);
         }
-
-        // Validate everything before writing. The split is rebuilt only when the
-        // client sends one, so existing custom splits/settlements are not wiped.
-        const splitUsers = group && Array.isArray(splitwith) && splitwith.length > 0
-            ? buildSplitUsers(splitwith, group)
-            : null;
 
         if (description !== undefined) {
-            if (typeof description !== 'string' || !description.trim()) {
+            const text = typeof description === 'string' ? description.trim() : '';
+            if (!text && type === 'expense') {
                 return res.status(400).json({ message: "Description is Required" });
             }
-            expense.description = description.trim();
+            expense.description = text || 'Settlement';
         }
-        if (category !== undefined && typeof category === 'string' && category.trim()) expense.category = category.trim();
+        if (type === 'expense' && category !== undefined && typeof category === 'string' && category.trim()) {
+            expense.category = category.trim();
+        }
         if (date !== undefined && typeof date === 'string' && date) expense.date = date;
 
-        if (receiptImage !== undefined && receiptImage !== expense.receiptImage) {
+        if (type === 'expense' && receiptImage !== undefined && receiptImage !== expense.receiptImage) {
             expense.receiptImage = await resolveReceiptImage(receiptImage);
+        }
+
+        // Store the explicit fields from now on (also upgrades legacy docs).
+        if (group) {
+            expense.type = type;
+            expense.paidBy = newPayer;
+            expense.createdFor = newPayer.user || null;
+            if (type === 'settlement') {
+                expense.settlementTo = newReceiver;
+                expense.category = 'settlement';
+            }
         }
 
         // PRICE LOCK: Amount cannot be changed after creation!
@@ -340,67 +517,78 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
         }
 
         await logEvent({
-            action: 'EXPENSE_UPDATED',
-            description: 'Expense updated successfully',
+            action: type === 'settlement' ? 'SETTLEMENT_UPDATED' : 'EXPENSE_UPDATED',
+            description: type === 'settlement' ? 'Settlement updated successfully' : 'Expense updated successfully',
             performedBy: loggedInUser._id,
+            group: group ? group._id : null,
             expense: expense._id,
-            meta: { amount: expense.amount, category },
+            meta: { amount: expense.amount, category: expense.category, paidBy: newPayer, previousPayer },
         });
 
-        if (expense.groupId) {
-            await notifyGroupMembers({
-                groupId: expense.groupId,
-                senderId: loggedInUser._id,
-                action: 'UPDATED',
-                expense,
-            });
+        if (!group) {
+            return res.status(200).json({ message: "Expense edited successfully", updatedExpense: expense });
         }
 
-        res.status(200).json({ message: "Expense edited successfully", updatedExpense: expense });
+        const isSettlement = type === 'settlement';
+        const payerIsSender = newPayer.user && String(newPayer.user) === String(loggedInUser._id);
+        await notifyGroupMembers({
+            groupId: group._id,
+            senderId: loggedInUser._id,
+            action: 'UPDATED',
+            expense,
+            payerName: isSettlement || payerIsSender ? null : await partyName(newPayer, group),
+            settlement: isSettlement ? await settlementNames(newPayer, newReceiver, group) : null,
+            counterpart: await counterpartNotice({ expense, group, actor: loggedInUser, verb: 'edited', payer: newPayer, isSettlement }),
+        });
+
+        // If the payer was changed, the previous payer (a real member other
+        // than the editor and other than the new payer) is told as well.
+        const prevPayerId = idStr(previousPayer?.user);
+        if (prevPayerId && prevPayerId !== String(loggedInUser._id) && prevPayerId !== idStr(newPayer.user) && isGroupMember(group, prevPayerId)) {
+            const newPayerName = await partyName(newPayer, group);
+            await Notification.create({
+                recipient: prevPayerId,
+                sender: loggedInUser._id,
+                groupId: group._id,
+                expenseId: expense._id,
+                action: 'UPDATED',
+                title: `Payer changed in ${group.groupName}`,
+                message: `${fullName(loggedInUser)} changed who paid for "${expense.description}" (₹${expense.amount}) from you to ${newPayerName}`,
+                amount: expense.amount,
+            }).catch((err) => console.error('Previous-payer notification failed:', err.message));
+        }
+
+        const enriched = await loadEnrichedGroupExpense(expense._id, group);
+        res.status(200).json({ message: isSettlement ? "Settlement updated successfully" : "Expense edited successfully", updatedExpense: enriched });
 
     } catch (error) {
         return sendError(res, error);
     }
 });
 
-// ─── DELETE EXPENSE ───────────────────────────────────────────────────────────────
+// ─── DELETE EXPENSE / SETTLEMENT ──────────────────────────────────────────────────
 expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
     try {
         const loggedInUser = req.user;
-        const { expenseId } = req.params;
-
         if (!loggedInUser || !loggedInUser._id) {
             return res.status(401).json({ message: "You are not Authorized, Please login again" });
         }
 
-        if (!isValidId(expenseId)) {
-            return res.status(400).json({ message: "Invalid expense ID" });
-        }
+        const loaded = await loadModifiableExpense(req, res, 'delete');
+        if (!loaded) return;
+        const { expense, group } = loaded;
+        const { expenseId } = req.params;
 
-        const expense = await Expense.findOne({ _id: expenseId, isDeleted: false });
-        if (!expense) {
-            return res.status(404).json({ message: "No expense found to delete" });
-        }
-
-        // Only the creator can delete
-        if (expense.createdBy.toString() !== loggedInUser._id.toString()) {
-            return res.status(403).json({ message: "You are not allowed to delete this expense" });
-        }
-
-        // Group expenses: the caller must still be a member of a live group.
-        if (expense.groupId) {
-            const access = await assertGroupMember(String(expense.groupId), loggedInUser._id);
-            if (!access.group) {
-                return res.status(access.status).json({ message: access.message });
-            }
-        }
+        const currentSplit = group ? await SplitExpense.findOne({ expenseId, isDeleted: false }).lean() : null;
+        const type = group ? resolveType(expense, currentSplit) : 'expense';
+        const payer = group ? resolvePayer(expense, group) : null;
+        const receiver = type === 'settlement' ? resolveSettlementTo(expense, currentSplit) : null;
 
         expense.isDeleted = true;
         await expense.save();
 
         let splitExpense = null;
         if (!expense.isPersonal) {
-            // ✅ Fixed: populate splitBetween.user instead of splitBetween
             splitExpense = await SplitExpense.findOneAndUpdate(
                 { expenseId, isDeleted: false },
                 { isDeleted: true },
@@ -411,10 +599,10 @@ expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
         }
 
         await logEvent({
-            action: 'EXPENSE_DELETED',
-            description: 'Expense deleted successfully',
+            action: type === 'settlement' ? 'SETTLEMENT_DELETED' : 'EXPENSE_DELETED',
+            description: type === 'settlement' ? 'Settlement deleted successfully' : 'Expense deleted successfully',
             performedBy: loggedInUser._id,
-            targetUser: expense.createdFor,
+            targetUser: payer?.user || null,
             expense: expenseId,
             meta: {
                 isPersonal: expense.isPersonal,
@@ -426,12 +614,17 @@ expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
             }
         });
 
-        if (expense.groupId) {
+        if (group) {
+            const isSettlement = type === 'settlement';
+            const payerIsSender = payer.user && String(payer.user) === String(loggedInUser._id);
             await notifyGroupMembers({
-                groupId: expense.groupId,
+                groupId: group._id,
                 senderId: loggedInUser._id,
                 action: 'DELETED',
                 expense,
+                payerName: isSettlement || payerIsSender ? null : await partyName(payer, group),
+                settlement: isSettlement && receiver ? await settlementNames(payer, receiver, group) : null,
+                counterpart: await counterpartNotice({ expense, group, actor: loggedInUser, verb: 'deleted', payer, isSettlement }),
             });
         }
 

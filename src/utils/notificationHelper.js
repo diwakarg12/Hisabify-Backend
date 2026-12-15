@@ -3,10 +3,20 @@ const User = require('../models/user.model');
 const Notification = require('../models/notification.model');
 const logEvent = require('./logger');
 
+const fullName = (u) => (u ? `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'A member' : 'A member');
+
 /**
- * Notifies all members of a group except the sender when an expense is added, updated, or deleted.
+ * Notifies all members of a group except the sender when an expense or
+ * settlement is added, updated, or deleted.
+ *
+ * Optional:
+ *  - payerName:   shown as "(paid by X)" when someone other than the sender paid
+ *  - settlement:  { fromName, toName } — settlement wording instead of expense wording
+ *  - counterpart: { userId, title, message } — this member gets a personal
+ *                 message instead of the generic one (e.g. "Bob's expense
+ *                 'Dinner' (₹900) was edited by Alice")
  */
-const notifyGroupMembers = async ({ groupId, senderId, action, expense }) => {
+const notifyGroupMembers = async ({ groupId, senderId, action, expense, payerName, settlement, counterpart }) => {
   try {
     if (!groupId) return;
 
@@ -14,53 +24,71 @@ const notifyGroupMembers = async ({ groupId, senderId, action, expense }) => {
     if (!group) return;
 
     const sender = await User.findById(senderId).select('firstName lastName').lean();
-    const senderName = sender ? `${sender.firstName} ${sender.lastName || ''}`.trim() : 'A member';
+    const senderName = fullName(sender);
 
-    // Get all group members excluding the sender
     const recipientIds = (group.members || [])
       .map((id) => id.toString())
       .filter((id) => id !== senderId.toString());
 
     if (recipientIds.length === 0) return;
 
-    let title = '';
-    let message = '';
     const expenseTitle = expense?.description || expense?.category || 'expense';
     const amount = expense?.amount || 0;
+    const paidByText = payerName ? ` (paid by ${payerName})` : '';
 
-    if (action === 'ADDED') {
+    let title = '';
+    let message = '';
+    let storedAction = action;
+
+    if (settlement) {
+      const what = `${settlement.fromName} paid ${settlement.toName} ₹${amount}`;
+      if (action === 'ADDED') {
+        storedAction = 'SETTLED';
+        title = `Settlement in ${group.groupName}`;
+        message = `${senderName} recorded: ${what} in ${group.groupName}`;
+      } else if (action === 'UPDATED') {
+        title = `Settlement updated in ${group.groupName}`;
+        message = `${senderName} updated the settlement: ${what} in ${group.groupName}`;
+      } else if (action === 'DELETED') {
+        title = `Settlement removed in ${group.groupName}`;
+        message = `${senderName} deleted the settlement: ${what} from ${group.groupName}`;
+      }
+    } else if (action === 'ADDED') {
       title = `New expense in ${group.groupName}`;
-      message = `${senderName} added "${expenseTitle}" of ₹${amount} in ${group.groupName}`;
+      message = `${senderName} added "${expenseTitle}" of ₹${amount}${paidByText} in ${group.groupName}`;
     } else if (action === 'UPDATED') {
       title = `Expense updated in ${group.groupName}`;
-      message = `${senderName} updated "${expenseTitle}" in ${group.groupName}`;
+      message = `${senderName} updated "${expenseTitle}"${paidByText} in ${group.groupName}`;
     } else if (action === 'DELETED') {
       title = `Expense removed in ${group.groupName}`;
-      message = `${senderName} deleted "${expenseTitle}" from ${group.groupName}`;
+      message = `${senderName} deleted "${expenseTitle}"${paidByText} from ${group.groupName}`;
     }
 
-    // Create notifications for all recipients in bulk
-    const notificationDocs = recipientIds.map((recipientId) => ({
-      recipient: recipientId,
-      sender: senderId,
-      groupId: group._id,
-      expenseId: expense?._id || null,
-      action,
-      title,
-      message,
-      amount,
-      isRead: false,
-    }));
+    const counterpartId = counterpart?.userId ? String(counterpart.userId) : null;
+
+    const notificationDocs = recipientIds.map((recipientId) => {
+      const personal = counterpartId && recipientId === counterpartId;
+      return {
+        recipient: recipientId,
+        sender: senderId,
+        groupId: group._id,
+        expenseId: expense?._id || null,
+        action: storedAction,
+        title: personal ? counterpart.title : title,
+        message: personal ? counterpart.message : message,
+        amount,
+        isRead: false,
+      };
+    });
 
     await Notification.insertMany(notificationDocs);
 
-    // Create activity log entries for each target member
-    for (const recipientId of recipientIds) {
+    for (const doc of notificationDocs) {
       await logEvent({
-        action: `GROUP_EXPENSE_${action}`,
-        description: message,
+        action: `GROUP_EXPENSE_${storedAction}`,
+        description: doc.message,
         performedBy: senderId,
-        targetUser: recipientId,
+        targetUser: doc.recipient,
         group: group._id,
         expense: expense?._id || null,
         meta: { amount, category: expense?.category, groupName: group.groupName },
@@ -71,4 +99,4 @@ const notifyGroupMembers = async ({ groupId, senderId, action, expense }) => {
   }
 };
 
-module.exports = { notifyGroupMembers };
+module.exports = { notifyGroupMembers, fullName };

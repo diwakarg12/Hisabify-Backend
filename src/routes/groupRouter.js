@@ -4,6 +4,13 @@ const userAuth = require('../middlewares/userAuth.middleware');
 const User = require('../models/user.model');
 const logEvent = require('../utils/logger');
 const { rateLimit } = require('../middlewares/rateLimit.middleware');
+const { netFor } = require('../utils/groupBalances');
+
+// Removing someone with an unsettled balance would make that money silently
+// disappear from the group's books, so it is refused until they settle up.
+const balanceBlockMessage = (name, net) => net > 0
+    ? `${name} is still owed ₹${net}. Record a settlement before removing them.`
+    : `${name} still owes ₹${Math.abs(net)}. Record a settlement before removing them.`;
 const groupRouter = express.Router();
 
 groupRouter.post('/create', userAuth, async (req, res) => {
@@ -147,6 +154,12 @@ groupRouter.delete('/remove-dummy/:groupId/:dummyId', userAuth, async (req, res)
         const dummyExists = group.dummyMembers.some(d => String(d._id) === String(dummyId));
         if (!dummyExists) {
             return res.status(404).json({ message: "Dummy user not found in this group" });
+        }
+
+        const guest = group.dummyMembers.find(d => String(d._id) === String(dummyId));
+        const guestNet = await netFor(group, `d:${guest._id}`);
+        if (Math.abs(guestNet) >= 0.01) {
+            return res.status(409).json({ message: balanceBlockMessage(guest.name, guestNet), balance: guestNet });
         }
 
         group.dummyMembers = group.dummyMembers.filter(d => String(d._id) !== String(dummyId));
@@ -295,6 +308,11 @@ groupRouter.post('/remove-user/:groupId/:userId', userAuth, async (req, res) => 
 
         if (user._id.toString() === group.createdBy.toString()) {
             return res.status(400).json({ message: "Admin cannot be removed" });
+        }
+
+        const memberNet = await netFor(group, `u:${user._id}`);
+        if (Math.abs(memberNet) >= 0.01) {
+            return res.status(409).json({ message: balanceBlockMessage(`${user.firstName} ${user.lastName || ''}`.trim(), memberNet), balance: memberNet });
         }
 
         group.members = group.members.filter(member => member.toString() !== userId);

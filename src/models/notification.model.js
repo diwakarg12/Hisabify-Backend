@@ -24,7 +24,7 @@ const notificationSchema = new mongoose.Schema(
     },
     action: {
       type: String,
-      enum: ['ADDED', 'UPDATED', 'DELETED'],
+      enum: ['ADDED', 'UPDATED', 'DELETED', 'SETTLED'],
       required: true,
     },
     title: {
