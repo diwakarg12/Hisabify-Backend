@@ -12,10 +12,16 @@ const notificationSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    // Group notifications only; null for Lend & Borrow notifications (#5).
     groupId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Group',
-      required: true,
+      default: null,
+    },
+    lendBorrowId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'LendBorrow',
+      default: null,
     },
     expenseId: {
       type: mongoose.Schema.Types.ObjectId,

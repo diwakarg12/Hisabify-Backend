@@ -20,6 +20,7 @@ const inviteRouter = require('./routes/inviteRouter');
 const expenseRouter = require('./routes/expenseRouter');
 const messageRouter = require('./routes/messageRouter');
 const notificationRouter = require('./routes/notificationRouter');
+const lendBorrowRouter = require('./routes/lendBorrowRouter');
 
 const app = express();
 
@@ -106,6 +107,7 @@ app.use('/invite', inviteRouter);
 app.use('/expense', expenseRouter);
 app.use('/message', messageRouter);
 app.use('/notification', notificationRouter);
+app.use('/lend-borrow', lendBorrowRouter);
 
 app.get('/', (req, res) => {
     res.status(200).json({ message: 'API running 🚀' });
