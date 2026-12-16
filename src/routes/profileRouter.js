@@ -4,7 +4,8 @@ const userAuth = require('../middlewares/userAuth.middleware');
 const { updateProfileValidation } = require('../utils/apiValidation');
 const logEvent = require('../utils/logger');
 const { clearAuthCookie } = require('../utils/authCookie');
-const cloudinary = require('../config/cloudinary');
+const { isAllowedImageDataUri } = require('../utils/apiValidation');
+const { isOwnUpload, uploadLegacyDataUri } = require('../utils/uploads');
 const validator = require('validator');
 const bcrypt = require('bcrypt');
 const { rateLimit } = require('../middlewares/rateLimit.middleware');
@@ -69,16 +70,23 @@ profileRouter.patch('/update', userAuth, async (req, res) => {
             delete updates.profile;
         }
 
+        // A new avatar is the user's own signed upload (#7), "" (no photo), or,
+        // from old installed apps until #14, an image data URI uploaded here.
+        if (updates.profile !== undefined && updates.profile !== ""
+            && !isAllowedImageDataUri(updates.profile)
+            && !isOwnUpload(updates.profile, 'avatar', loggedInUser._id)) {
+            return res.status(400).json({ message: "Profile photo must be an image uploaded from the app" });
+        }
+
         try {
             updateProfileValidation(updates);
         } catch (validationError) {
             return res.status(400).json({ message: validationError.message });
         }
 
-        if (typeof updates.profile === 'string' && updates.profile.startsWith("data:image")) {
+        if (isAllowedImageDataUri(updates.profile)) {
             try {
-                const uploadResponse = await cloudinary.uploader.upload(updates.profile);
-                updates.profile = uploadResponse.secure_url;
+                updates.profile = await uploadLegacyDataUri(updates.profile, 'avatar', loggedInUser._id);
             } catch (error) {
                 return res.status(400).json({ message: "Error while Uploading the file" })
             }

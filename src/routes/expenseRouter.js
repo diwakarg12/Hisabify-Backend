@@ -5,7 +5,7 @@ const Group = require('../models/group.model');
 const SplitExpense = require('../models/splitExpense.model');
 const { isAllowedImageDataUri } = require('../utils/apiValidation');
 const { assertGroupMember, isGroupMember, isValidId } = require('../utils/groupAccess');
-const cloudinary = require('../config/cloudinary');
+const { isOwnUpload, uploadLegacyDataUri } = require('../utils/uploads');
 const logEvent = require('../utils/logger');
 const { notifyGroupMembers, fullName } = require('../utils/notificationHelper');
 const User = require('../models/user.model');
@@ -84,20 +84,20 @@ const buildSplitUsers = (splitwith, group) => {
     return result;
 };
 
-// Accept only a new raster image upload or an image already hosted on Cloudinary.
-const resolveReceiptImage = async (receiptImage) => {
+// A new receipt is either the editor's own signed upload (#7) or, from old
+// installed apps until #14, a raster image data URI uploaded here.
+const resolveReceiptImage = async (receiptImage, userId) => {
     if (receiptImage === undefined || receiptImage === null || receiptImage === "") return "";
     if (typeof receiptImage !== 'string') {
         throw new HttpError(400, "Invalid receipt image");
     }
     if (isAllowedImageDataUri(receiptImage)) {
-        const uploadResponse = await cloudinary.uploader.upload(receiptImage);
-        return uploadResponse.secure_url;
+        return uploadLegacyDataUri(receiptImage, 'receipt', userId);
     }
-    if (/^https:\/\/res\.cloudinary\.com\//i.test(receiptImage)) {
+    if (isOwnUpload(receiptImage, 'receipt', userId)) {
         return receiptImage;
     }
-    throw new HttpError(400, "Receipt must be an image (PNG, JPEG, WEBP, GIF, AVIF, HEIC, BMP or TIFF)");
+    throw new HttpError(400, "Receipt must be an image uploaded from the app");
 };
 
 const sendError = (res, error) => {
@@ -305,7 +305,7 @@ const addExpenseHandler = async (req, res) => {
             date: expenseDate,
             groupId: group ? group._id : null,
             isPersonal: !group,
-            receiptImage: type === 'settlement' ? "" : await resolveReceiptImage(receiptImage),
+            receiptImage: type === 'settlement' ? "" : await resolveReceiptImage(receiptImage, loggedInUser._id),
         };
         if (group) {
             expenseData.type = type;
@@ -563,7 +563,7 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
         }
 
         if (type === 'expense' && receiptImage !== undefined && receiptImage !== expense.receiptImage) {
-            expense.receiptImage = await resolveReceiptImage(receiptImage);
+            expense.receiptImage = await resolveReceiptImage(receiptImage, req.user._id);
         }
 
         // "Move to Lend & Borrow" (#5): keep the linked record in step with the
