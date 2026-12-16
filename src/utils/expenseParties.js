@@ -191,4 +191,6 @@ module.exports = {
     enrichGroupExpenses,
     canModifyExpense,
     idStr,
+    isGuestOf,
+    guestOf,
 };

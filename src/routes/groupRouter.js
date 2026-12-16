@@ -5,6 +5,8 @@ const User = require('../models/user.model');
 const logEvent = require('../utils/logger');
 const { rateLimit } = require('../middlewares/rateLimit.middleware');
 const { netFor } = require('../utils/groupBalances');
+const { assertGroupMember } = require('../utils/groupAccess');
+const { MONTH_RE, buildBalanceViews, summarize } = require('../utils/balanceView');
 
 // Removing someone with an unsettled balance would make that money silently
 // disappear from the group's books, so it is refused until they settle up.
@@ -12,6 +14,52 @@ const balanceBlockMessage = (name, net) => net > 0
     ? `${name} is still owed ₹${net}. Record a settlement before removing them.`
     : `${name} still owes ₹${Math.abs(net)}. Record a settlement before removing them.`;
 const groupRouter = express.Router();
+
+// Reads ?month=YYYY-MM. Returns { month } (null when absent) or { error }.
+const readMonth = (req) => {
+    const raw = req.query.month;
+    if (raw === undefined || raw === '') return { month: null };
+    if (typeof raw !== 'string' || !MONTH_RE.test(raw)) return { error: "month must look like YYYY-MM" };
+    return { month: raw };
+};
+
+// All-time balances for every group the user is in, plus spending for one
+// month when ?month= is given. Read-only; about 5 queries in total.
+groupRouter.get('/balances/summary', userAuth, async (req, res) => {
+    try {
+        const { month, error } = readMonth(req);
+        if (error) return res.status(400).json({ message: error });
+
+        const groups = await Group.find({ members: req.user._id, isDeleted: false })
+            .select('groupName members dummyMembers createdBy')
+            .lean();
+        const views = await buildBalanceViews(groups, req.user._id, month);
+        res.status(200).json({
+            asOf: new Date().toISOString(),
+            ...(month ? { month } : {}),
+            ...summarize(views, month),
+            groups: views,
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+});
+
+// The same balances for one group.
+groupRouter.get('/:groupId/balances', userAuth, async (req, res) => {
+    try {
+        const { month, error } = readMonth(req);
+        if (error) return res.status(400).json({ message: error });
+
+        const access = await assertGroupMember(req.params.groupId, req.user._id);
+        if (!access.group) return res.status(access.status).json({ message: access.message });
+
+        const [view] = await buildBalanceViews([access.group.toObject()], req.user._id, month);
+        res.status(200).json({ asOf: new Date().toISOString(), ...view });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+});
 
 groupRouter.post('/create', userAuth, async (req, res) => {
     try {
