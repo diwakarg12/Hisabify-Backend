@@ -51,7 +51,19 @@ const rateLimit = ({ name, windowMs, max, keyFn, message }) => {
     };
 };
 
-const clientIp = (req) => req.ip || req.socket?.remoteAddress || 'unknown';
+// On Vercel, requests from the client's /api rewrite reach the API through
+// Vercel's proxy, so req.ip may be the proxy's address. Vercel's own headers
+// carry the browser's IP; they are only trusted when running on Vercel
+// (process.env.VERCEL), where Vercel sets them, never elsewhere (spoofable).
+const firstIp = (value) => String(value || '').split(',')[0].trim();
+
+const clientIp = (req, env = process.env) => {
+    if (env.VERCEL) {
+        const fromVercel = firstIp(req.get?.('x-vercel-forwarded-for')) || firstIp(req.get?.('x-real-ip'));
+        if (fromVercel) return fromVercel;
+    }
+    return req.ip || req.socket?.remoteAddress || 'unknown';
+};
 
 const normalise = (value) => String(value || '').toLowerCase().trim();
 

@@ -9,6 +9,8 @@ checkEnv();
 
 const express = require('express');
 const securityHeaders = require('./middlewares/securityHeaders.middleware');
+const { envelope, blockCrossSite } = require('./middlewares/envelope.middleware');
+const { clientIp } = require('./middlewares/rateLimit.middleware');
 const connectDB = require('./config/db');
 const cookieParser = require('cookie-parser');
 const cors = require('cors');
@@ -29,6 +31,21 @@ const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(securityHeaders);
+
+// New clients call the API as /api/... on their own domain (#6). Installed
+// before anything else that can answer, so every /api response (including
+// body-parse errors, 404s and DB failures) gets the standard shape.
+app.use('/api', envelope, blockCrossSite);
+
+// For checking, on a preview deployment, which IP the rate limiter sees
+// through the client's /api rewrite. Off unless DEBUG_CLIENT_IP=1.
+if (process.env.DEBUG_CLIENT_IP === '1') {
+    app.use((req, res, next) => {
+        res.setHeader('X-Debug-Client-Ip', clientIp(req));
+        res.setHeader('X-Debug-Req-Ip', String(req.ip || ''));
+        next();
+    });
+}
 
 const allowedOrigins = process.env.CLIENT_URL
     ? process.env.CLIENT_URL.split(',').map(url => url.trim()).filter(Boolean)
@@ -100,14 +117,20 @@ if (process.env.NODE_ENV === "production") {
 
 }
 
-app.use('/auth', authRouter);
-app.use('/profile', profileRouter);
-app.use('/group', groupRouter);
-app.use('/invite', inviteRouter);
-app.use('/expense', expenseRouter);
-app.use('/message', messageRouter);
-app.use('/notification', notificationRouter);
-app.use('/lend-borrow', lendBorrowRouter);
+const apiRouter = express.Router();
+apiRouter.use('/auth', authRouter);
+apiRouter.use('/profile', profileRouter);
+apiRouter.use('/group', groupRouter);
+apiRouter.use('/invite', inviteRouter);
+apiRouter.use('/expense', expenseRouter);
+apiRouter.use('/message', messageRouter);
+apiRouter.use('/notification', notificationRouter);
+apiRouter.use('/lend-borrow', lendBorrowRouter);
+
+// /api/... for new clients (standard response shape); the old paths stay for
+// installed PWAs that still run the previous client, with their exact shape.
+app.use('/api', apiRouter);
+app.use('/', apiRouter);
 
 app.get('/', (req, res) => {
     res.status(200).json({ message: 'API running 🚀' });

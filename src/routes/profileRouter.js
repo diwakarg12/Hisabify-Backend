@@ -3,6 +3,7 @@ const User = require('../models/user.model');
 const userAuth = require('../middlewares/userAuth.middleware');
 const { updateProfileValidation } = require('../utils/apiValidation');
 const logEvent = require('../utils/logger');
+const { clearAuthCookie } = require('../utils/authCookie');
 const cloudinary = require('../config/cloudinary');
 const validator = require('validator');
 const bcrypt = require('bcrypt');
@@ -128,12 +129,7 @@ profileRouter.delete('/delete', userAuth, async (req, res) => {
             return res.status(404).json({ message: "No user Found with the Given userId" });
         }
 
-        res.clearCookie('token', {
-            httpOnly: true,
-            secure: true,
-            sameSite: 'none',
-            path: '/',
-        });
+        clearAuthCookie(res);
 
         //Logging
         const logData = {

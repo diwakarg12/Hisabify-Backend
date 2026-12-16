@@ -7,24 +7,10 @@ const validator = require('validator');
 const sendResetOtp = require('../utils/sendResetOtp');
 const { signupValidation, loginValidation, STRONG_PASSWORD_MESSAGE } = require('../utils/apiValidation');
 const logEvent = require('../utils/logger');
+const { signToken, setAuthCookie, clearAuthCookie } = require('../utils/authCookie');
 const { rateLimit, clientIp, normalise } = require('../middlewares/rateLimit.middleware');
 const userAuth = require('../middlewares/userAuth.middleware');
 const authRouter = express.Router();
-
-const COOKIE_OPTIONS = {
-    httpOnly: true,
-    sameSite: "none",
-    secure: true,
-    path: '/',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-};
-
-const CLEAR_COOKIE_OPTIONS = {
-    httpOnly: true,
-    sameSite: "none",
-    secure: true,
-    path: '/',
-};
 
 const OTP_TTL_MS = 15 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
@@ -116,12 +102,6 @@ const requireValidEmail = validateWith((body) => {
 // login doesn't reveal which emails/phones are registered.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', 10);
 
-// Tokens carry the user's tokenVersion so a password reset can revoke them all.
-const signToken = (user) => jwt.sign(
-    { _id: user._id, v: user.tokenVersion || 0 },
-    process.env.JWT_SECRET,
-    { expiresIn: "7d" }
-);
 
 // OTPs are stored as an HMAC keyed by the server secret and the user id, so a
 // leaked database row cannot be brute-forced offline across 900k candidates.
@@ -165,7 +145,7 @@ authRouter.post('/signup', validateWith(signupValidation), signupLimiter, async 
         });
 
         const token = signToken(user);
-        res.cookie('token', token, COOKIE_OPTIONS);
+        setAuthCookie(res, token);
 
         await logEvent({
             action: 'USER_SIGNUP',
@@ -203,7 +183,7 @@ authRouter.post('/login', validateWith(loginValidation), loginIpLimiter, loginAc
         }
 
         const token = signToken(user);
-        res.cookie('token', token, COOKIE_OPTIONS);
+        setAuthCookie(res, token);
 
         await logEvent({
             action: 'USER_LOGIN',
@@ -333,7 +313,7 @@ authRouter.post('/verify-reset-otp', verifyOtpLimiter, async (req, res) => {
 // Logout must work even with an expired or invalid token, otherwise users get
 // stuck. It only clears the cookie; it identifies the user (if possible) just for the audit log.
 authRouter.post('/logout', async (req, res) => {
-    res.clearCookie('token', CLEAR_COOKIE_OPTIONS);
+    clearAuthCookie(res);
 
     try {
         const authHeader = req.headers.authorization || '';
@@ -357,6 +337,13 @@ authRouter.post('/logout', async (req, res) => {
 });
 
 authRouter.get('/check', userAuth, (req, res) => {
+    // Moving a session from the old localStorage token to the cookie (#6): a
+    // client that proved who it is with a Bearer token gets the cookie here,
+    // then stops sending the token. The new JWT keeps the same tokenVersion,
+    // so a password reset still revokes it.
+    if (req.authSource === 'bearer') {
+        setAuthCookie(res, signToken(req.user));
+    }
     res.status(200).json({ authenticated: true, user: req.user });
 });
 

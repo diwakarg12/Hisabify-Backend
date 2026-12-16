@@ -7,7 +7,9 @@ const unauthorized = (res, message) => res.status(401).json({ message });
 const userAuth = async (req, res, next) => {
     try {
         const authHeader = req.headers.authorization || req.headers.Authorization;
-        const token = req.cookies?.token || (authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null);
+        const cookieToken = req.cookies?.token || null;
+        const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
+        const token = cookieToken || bearerToken;
 
         if (!token) {
             return unauthorized(res, "No token found, Please Login Again");
@@ -41,6 +43,8 @@ const userAuth = async (req, res, next) => {
         }
 
         req.user = user;
+        // Lets /auth/check move a Bearer-only session to the cookie (#6).
+        req.authSource = cookieToken ? 'cookie' : 'bearer';
         next();
 
     } catch (error) {
