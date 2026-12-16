@@ -15,6 +15,21 @@ const balanceBlockMessage = (name, net) => net > 0
     : `${name} still owes ₹${Math.abs(net)}. Record a settlement before removing them.`;
 const groupRouter = express.Router();
 
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Group names are unique per creator (not across all users), ignoring case
+// and surrounding spaces. Old names are compared trimmed as well.
+const findOwnGroupWithName = (userId, name, excludeId = null) => {
+    const query = {
+        createdBy: userId,
+        isDeleted: false,
+        groupName: new RegExp(`^\\s*${escapeRegex(name)}\\s*$`, 'i'),
+    };
+    if (excludeId) query._id = { $ne: excludeId };
+    return Group.findOne(query).select('_id').lean();
+};
+const DUPLICATE_NAME = "You already have a group with this name";
+
 // Reads ?month=YYYY-MM. Returns { month } (null when absent) or { error }.
 const readMonth = (req) => {
     const raw = req.query.month;
@@ -77,6 +92,10 @@ groupRouter.post('/create', userAuth, async (req, res) => {
         if (typeof description !== 'string' || description.length > 500) {
             return res.status(400).json({ message: "Group description must be text (max 500 characters)" });
         }
+        // The model requires a description; say so instead of failing with a 500.
+        if (!description.trim()) {
+            return res.status(400).json({ message: "Group description is required" });
+        }
         if (!Array.isArray(dummyMembers) || dummyMembers.some(n => typeof n !== 'string' || !n.trim())) {
             return res.status(400).json({ message: "Guest member names must be non-empty text" });
         }
@@ -86,9 +105,9 @@ groupRouter.post('/create', userAuth, async (req, res) => {
             return res.status(401).json({ message: "User is not Authorized, please Login First" });
         }
 
-        const existingGroup = await Group.findOne({ groupName, isDeleted: false });
-        if (existingGroup) {
-            return res.status(409).json({ message: "Group Already Exists, please use another name" });
+        const name = groupName.trim();
+        if (await findOwnGroupWithName(user._id, name)) {
+            return res.status(409).json({ message: DUPLICATE_NAME });
         }
 
         // Dummy user duplication check (case-insensitive)
@@ -103,8 +122,8 @@ groupRouter.post('/create', userAuth, async (req, res) => {
             : defaultCategories;
 
         const group = await Group.create({
-            groupName,
-            description,
+            groupName: name,
+            description: description.trim(),
             createdBy: user._id,
             members: [user._id],
             dummyMembers: dummyMembers.map(name => ({
@@ -220,7 +239,6 @@ groupRouter.delete('/remove-dummy/:groupId/:dummyId', userAuth, async (req, res)
     }
 });
 
-const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const searchLimiter = rateLimit({
     name: 'search-user',
@@ -302,8 +320,22 @@ groupRouter.put('/update/:groupId', userAuth, async (req, res) => {
             return res.status(403).json({ message: "Only admin can update the group" });
         }
 
-        group.groupName = groupName;
-        group.description = description;
+        if (typeof groupName !== 'string' || !groupName.trim() || groupName.length > 100) {
+            return res.status(400).json({ message: "Group name is required (max 100 characters)" });
+        }
+        if (description !== undefined && (typeof description !== 'string' || description.length > 500)) {
+            return res.status(400).json({ message: "Group description must be text (max 500 characters)" });
+        }
+        if (description !== undefined && !description.trim()) {
+            return res.status(400).json({ message: "Group description is required" });
+        }
+        const name = groupName.trim();
+        if (await findOwnGroupWithName(loggedInUser._id, name, group._id)) {
+            return res.status(409).json({ message: DUPLICATE_NAME });
+        }
+
+        group.groupName = name;
+        if (description !== undefined) group.description = description.trim();
 
         // Preserve existing categories so old expenses are never corrupted
         const existingCats = group.categories || [];
