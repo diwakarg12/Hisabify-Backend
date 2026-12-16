@@ -34,6 +34,17 @@ notificationRouter.get('/getAll', userAuth, async (req, res) => {
   }
 });
 
+// Unread count only (#9): the header badge polls this instead of /getAll.
+// Answered from the { recipient, isRead } index.
+notificationRouter.get('/unread-count', userAuth, async (req, res) => {
+  try {
+    const unreadCount = await Notification.countDocuments({ recipient: req.user._id, isRead: false });
+    res.status(200).json({ unreadCount });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+});
+
 // Mark single notification as read
 notificationRouter.put('/markAsRead/:id', userAuth, async (req, res) => {
   try {

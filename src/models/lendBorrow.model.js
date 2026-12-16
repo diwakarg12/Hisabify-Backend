@@ -21,7 +21,7 @@ const SourceSchema = new mongoose.Schema({
 
 // "`from` gave `amount` to `to`". The same record is shared by both users on
 // it; each sees it as "lent" or "borrowed" from their own side
-// (utils/lendBorrow.viewFor). No secondary indexes yet (see enhancement #9).
+// (utils/lendBorrow.viewFor).
 const lendBorrowSchema = new mongoose.Schema({
     from: { type: PartySchema, required: true },
     to: { type: PartySchema, required: true },
@@ -54,6 +54,10 @@ lendBorrowSchema.pre('validate', function (next) {
     }
     next();
 });
+
+// #9: the list query is $or [from.user, to.user]; each branch has its index.
+lendBorrowSchema.index({ 'from.user': 1, isDeleted: 1 });
+lendBorrowSchema.index({ 'to.user': 1, isDeleted: 1 });
 
 const LendBorrow = mongoose.model('LendBorrow', lendBorrowSchema);
 module.exports = LendBorrow;

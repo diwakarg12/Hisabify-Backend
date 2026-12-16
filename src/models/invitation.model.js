@@ -29,7 +29,8 @@ const invitationSchema = new mongoose.Schema({
 
 invitationSchema.index({ groupId: 1 });
 invitationSchema.index({ invitedBy: 1 });
-invitationSchema.index({ invitedUser: 1 });
+// #9: the old { invitedUser: 1 } index named a field that doesn't exist.
+invitationSchema.index({ invitedTo: 1, status: 1 });
 
 const Invitation = new mongoose.model("Invitation", invitationSchema);
 module.exports = Invitation;

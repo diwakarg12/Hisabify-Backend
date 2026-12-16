@@ -109,6 +109,11 @@ expenseSchema.index({ date: 1 });
 expenseSchema.index({ isPersonal: 1 });
 expenseSchema.index({ categoryId: 1 });
 expenseSchema.index({ 'paidBy.user': 1 });
+// #9: lists by month and the change stamp.
+expenseSchema.index({ groupId: 1, isDeleted: 1, date: -1 });
+expenseSchema.index({ createdBy: 1, isPersonal: 1, isDeleted: 1, date: -1 });
+expenseSchema.index({ groupId: 1, updatedAt: -1 });
+expenseSchema.index({ createdBy: 1, isPersonal: 1, updatedAt: -1 });
 
 const Expense = new mongoose.model("Expense", expenseSchema);
 module.exports = Expense;

@@ -23,6 +23,7 @@ const {
 } = require('../utils/expenseParties');
 const { MoneyError, parseRupeesToPaise, splitEqually, toPaise, fromPaise } = require('../utils/money');
 const { todayIST, checkExpenseDate } = require('../utils/dates');
+const { parseMonth, monthDateQuery, inMonth, formatStamp } = require('../utils/expenseMonth');
 const { withTransaction } = require('../utils/db');
 const mongoose = require('mongoose');
 const LendBorrow = require('../models/lendBorrow.model');
@@ -391,39 +392,57 @@ const getAllExpenseHandler = async (req, res) => {
             return res.status(401).json({ message: "You are not Authorized, Please Login" });
         }
 
+        // ?month=YYYY-MM (#9): only that month's rows, plus totalCount (all
+        // live rows of the list). Without it: the whole list, as old apps expect.
+        let month = null;
+        if (req.query.month !== undefined) {
+            month = parseMonth(req.query.month);
+            if (!month) {
+                return res.status(400).json({ message: "Month must be YYYY-MM" });
+            }
+        }
+
         let expenses;
         let group = null;
+        let baseQuery;
+        let stampMatch;
         if (groupId) {
             const access = await assertGroupMember(groupId, loggedInUser._id);
             if (!access.group) {
                 return res.status(access.status).json({ message: access.message });
             }
             group = access.group;
-
-            const raw = await Expense.find({ groupId: group._id, isPersonal: false, isDeleted: false })
-                .sort({ createdAt: -1 })
-                .lean();
-            raw.forEach(e => { e.__rawRefs = { createdBy: e.createdBy, createdFor: e.createdFor }; });
-            expenses = await Expense.populate(raw, [
-                { path: "createdFor", select: "firstName lastName email" },
-                { path: "createdBy", select: "firstName lastName email" },
-            ]);
+            baseQuery = { groupId: group._id, isPersonal: false, isDeleted: false };
+            stampMatch = { groupId: group._id };
         } else {
             // Personal expenses belong to their creator only (createdFor was
             // client-controlled in the past, so it is not trusted here).
-            expenses = await Expense.find({
-                createdBy: loggedInUser._id,
-                isPersonal: true,
-                isDeleted: false
-            })
-                .sort({ createdAt: -1 })
-                .lean()
-                .populate("createdFor", "firstName lastName email")
-                .populate("createdBy", "firstName lastName email");
+            baseQuery = { createdBy: loggedInUser._id, isPersonal: true, isDeleted: false };
+            stampMatch = { createdBy: loggedInUser._id, isPersonal: true };
         }
 
+        // The stamp is read before the rows: a change made in between shows up
+        // as a new stamp at the client's next check, never as a missed one.
+        const stamp = month ? await listStamp(stampMatch) : null;
+
+        const listQuery = month ? { ...baseQuery, ...monthDateQuery(month) } : baseQuery;
+        const [rawRows, totalCount] = await Promise.all([
+            Expense.find(listQuery).sort({ createdAt: -1 }).lean(),
+            month ? Expense.countDocuments(baseQuery) : null,
+        ]);
+        const raw = month ? rawRows.filter((e) => inMonth(e, month)) : rawRows;
+        const monthFields = month ? { month: month.key, totalCount, stamp } : {};
+
+        if (group) {
+            raw.forEach(e => { e.__rawRefs = { createdBy: e.createdBy, createdFor: e.createdFor }; });
+        }
+        expenses = await Expense.populate(raw, [
+            { path: "createdFor", select: "firstName lastName email" },
+            { path: "createdBy", select: "firstName lastName email" },
+        ]);
+
         if (!expenses || expenses.length === 0) {
-            return res.status(200).json({ message: "No expenses found", expense: [] });
+            return res.status(200).json({ message: "No expenses found", expense: [], ...monthFields });
         }
 
         const expenseIds = expenses.map(e => e._id);
@@ -454,7 +473,7 @@ const getAllExpenseHandler = async (req, res) => {
             enrichedExpenses = await enrichGroupExpenses(enrichedExpenses, group);
         }
 
-        res.status(200).json({ message: "Success!", expense: enrichedExpenses });
+        res.status(200).json({ message: "Success!", expense: enrichedExpenses, ...monthFields });
 
     } catch (error) {
         return sendError(res, error);
@@ -768,5 +787,38 @@ expenseRouter.post('/add', userAuth, addExpenseHandler);
 expenseRouter.post('/add/:groupId', userAuth, addExpenseHandler);
 expenseRouter.get('/getAllExpense', userAuth, getAllExpenseHandler);
 expenseRouter.get('/getAllExpense/:groupId', userAuth, getAllExpenseHandler);
+
+// ─── CHANGE STAMP (#9) ───────────────────────────────────────────────────────────
+// "<rows>:<latest updatedAt>" over all rows of the list, deleted ones included:
+// any add, edit or (soft) delete changes it. The client polls this instead of
+// the whole list and reloads only when it changed.
+const listStamp = async (match) => {
+    const [agg] = await Expense.aggregate([
+        { $match: match },
+        { $group: { _id: null, n: { $sum: 1 }, latest: { $max: '$updatedAt' } } },
+    ]);
+    return formatStamp(agg);
+};
+
+const stampHandler = async (req, res) => {
+    try {
+        const { groupId } = req.params;
+        let match;
+        if (groupId) {
+            const access = await assertGroupMember(groupId, req.user._id);
+            if (!access.group) {
+                return res.status(access.status).json({ message: access.message });
+            }
+            match = { groupId: access.group._id };
+        } else {
+            match = { createdBy: req.user._id, isPersonal: true };
+        }
+        res.status(200).json({ stamp: await listStamp(match) });
+    } catch (error) {
+        return sendError(res, error);
+    }
+};
+expenseRouter.get('/stamp', userAuth, stampHandler);
+expenseRouter.get('/stamp/:groupId', userAuth, stampHandler);
 
 module.exports = expenseRouter;
