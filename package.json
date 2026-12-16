@@ -14,6 +14,7 @@
   "scripts": {
     "start": "node src/app.js",
     "dev": "nodemon src/app.js",
+    "test": "node --test \"test/*.test.js\"",
     "merge-users": "node src/scripts/mergeDuplicateUsers.js"
   },
   "engines": {
