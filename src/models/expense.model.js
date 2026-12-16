@@ -60,6 +60,13 @@ const expenseSchema = new mongoose.Schema({
         type: PartySchema,
         default: undefined
     },
+    // Settlement only: the Lend & Borrow record created by "Move to Lend &
+    // Borrow" (#5). Kept in step with the settlement on edit and delete.
+    lendBorrowId: {
+        type: mongoose.Schema.ObjectId,
+        ref: "LendBorrow",
+        default: undefined
+    },
     createdFor: {
         type: mongoose.Schema.ObjectId,
         ref: "User",

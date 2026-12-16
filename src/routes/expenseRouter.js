@@ -24,6 +24,9 @@ const {
 const { MoneyError, parseRupeesToPaise, splitEqually, toPaise, fromPaise } = require('../utils/money');
 const { todayIST, checkExpenseDate } = require('../utils/dates');
 const { withTransaction } = require('../utils/db');
+const mongoose = require('mongoose');
+const LendBorrow = require('../models/lendBorrow.model');
+const { LendBorrowError, settlementSides, settlementNote } = require('../utils/lendBorrow');
 
 const expenseRouter = express.Router();
 
@@ -98,7 +101,7 @@ const resolveReceiptImage = async (receiptImage) => {
 };
 
 const sendError = (res, error) => {
-    if (error instanceof HttpError || error instanceof PartyError || error instanceof MoneyError) {
+    if (error instanceof HttpError || error instanceof PartyError || error instanceof MoneyError || error instanceof LendBorrowError) {
         return res.status(error.status).json({ message: error.message });
     }
     if (error?.name === 'ValidationError' || error?.name === 'CastError') {
@@ -212,10 +215,20 @@ const counterpartNotice = async ({ expense, group, actor, verb, payer, isSettlem
     return null;
 };
 
-const settlementNames = async (fromParty, toParty, group) => ({
+const settlementNames = async (fromParty, toParty, group, moved = false) => ({
     fromName: await partyName(fromParty, group),
     toName: await partyName(toParty, group),
+    moved,
 });
+
+// "Move to Lend & Borrow" (#5): the two sides of the record that a settlement
+// "payer pays receiver" becomes (receiver lent to payer), with current names.
+const settlementRecordSides = async (payer, receiver, group) => {
+    const ids = [payer?.user, receiver?.user].filter(Boolean).map(String);
+    const users = ids.length ? await User.find({ _id: { $in: ids } }).select('firstName lastName').lean() : [];
+    const names = new Map(users.map((u) => [String(u._id), fullName(u)]));
+    return settlementSides(payer, receiver, group, names);
+};
 
 // ─── ADD EXPENSE / SETTLEMENT ────────────────────────────────────────────────────
 // Body: amount, description, category, date, receiptImage,
@@ -232,6 +245,7 @@ const addExpenseHandler = async (req, res) => {
 
         const { amount, description, category, createdBy, date, receiptImage, splitwith = [], paidBy, settlementTo } = req.body || {};
         const type = req.body?.type === 'settlement' ? 'settlement' : 'expense';
+        const moveToLendBorrow = type === 'settlement' && req.body?.moveToLendBorrow === true;
         const { groupId } = req.params;
 
         const amountPaise = parseRupeesToPaise(amount);
@@ -299,11 +313,35 @@ const addExpenseHandler = async (req, res) => {
             if (receiver) expenseData.settlementTo = receiver;
         }
 
-        // The expense and its split are saved together or not at all.
+        // Settlement moved to Lend & Borrow: the record is built (and checked)
+        // before anything is written.
+        let lendBorrowData = null;
+        if (moveToLendBorrow) {
+            const sides = await settlementRecordSides(payer, receiver, group);
+            expenseData.lendBorrowId = new mongoose.Types.ObjectId();
+            lendBorrowData = {
+                _id: expenseData.lendBorrowId,
+                ...sides,
+                amountPaise,
+                amount: numericAmount,
+                date: expenseDate,
+                note: settlementNote(group.groupName, note),
+                createdBy: loggedInUser._id,
+            };
+        }
+
+        // The expense, its split and a moved settlement's Lend & Borrow
+        // record are saved together or not at all.
         const newExpense = await withTransaction(async (session) => {
             const [created] = await Expense.create([expenseData], { session });
             if (group) {
                 await SplitExpense.create([buildSplitData(created._id, splitUsers, amountPaise, payer)], { session });
+            }
+            if (lendBorrowData) {
+                await LendBorrow.create([{
+                    ...lendBorrowData,
+                    source: { kind: 'settlement', groupId: group._id, expenseId: created._id },
+                }], { session });
             }
             return created;
         });
@@ -315,7 +353,7 @@ const addExpenseHandler = async (req, res) => {
             targetUser: payer.user || null,
             group: group ? group._id : null,
             expense: newExpense._id,
-            meta: { amount: numericAmount, category: expenseData.category, type, paidBy: payer, settlementTo: receiver, splitsBetween: splitUsers || [] },
+            meta: { amount: numericAmount, category: expenseData.category, type, paidBy: payer, settlementTo: receiver, splitsBetween: splitUsers || [], lendBorrowId: expenseData.lendBorrowId || null },
         });
 
         if (!group) {
@@ -329,7 +367,7 @@ const addExpenseHandler = async (req, res) => {
             action: 'ADDED',
             expense: newExpense,
             payerName: payerIsSender ? null : await partyName(payer, group),
-            settlement: type === 'settlement' ? await settlementNames(payer, receiver, group) : null,
+            settlement: type === 'settlement' ? await settlementNames(payer, receiver, group, moveToLendBorrow) : null,
         });
 
         const enriched = await loadEnrichedGroupExpense(newExpense._id, group);
@@ -476,7 +514,7 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
         if (!loaded) return;
         const { expense, group } = loaded;
         const { expenseId } = req.params;
-        const { description, category, date, receiptImage, splitwith, paidBy, settlementTo } = req.body || {};
+        const { description, category, date, receiptImage, splitwith, paidBy, settlementTo, moveToLendBorrow } = req.body || {};
 
         // Resolve the current state (legacy docs have no paidBy/type stored).
         const currentSplit = group ? await SplitExpense.findOne({ expenseId, isDeleted: false }).lean() : null;
@@ -528,6 +566,19 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
             expense.receiptImage = await resolveReceiptImage(receiptImage);
         }
 
+        // "Move to Lend & Borrow" (#5): keep the linked record in step with the
+        // settlement, or create/remove it when the box is turned on/off.
+        let linkedRecord = null;
+        let wantLinked = false;
+        let linkedSides = null;
+        if (type === 'settlement') {
+            linkedRecord = expense.lendBorrowId
+                ? await LendBorrow.findOne({ _id: expense.lendBorrowId, isDeleted: false })
+                : null;
+            wantLinked = typeof moveToLendBorrow === 'boolean' ? moveToLendBorrow : !!linkedRecord;
+            if (wantLinked) linkedSides = await settlementRecordSides(newPayer, newReceiver, group);
+        }
+
         // Store the explicit fields from now on (also upgrades legacy docs).
         if (group) {
             expense.type = type;
@@ -543,8 +594,36 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
         // The expense and its split are saved together or not at all. A
         // rebuilt split uses the stored paise (older records: their rupee
         // amount in paise); if the split doc is missing, one is created.
+        let newLinked = null;
+        if (wantLinked && !linkedRecord) {
+            const totalPaise = Number.isSafeInteger(expense.amountPaise) ? expense.amountPaise : toPaise(expense.amount);
+            expense.lendBorrowId = new mongoose.Types.ObjectId();
+            newLinked = {
+                _id: expense.lendBorrowId,
+                ...linkedSides,
+                amountPaise: totalPaise,
+                amount: fromPaise(totalPaise),
+                date: String(expense.date || '').slice(0, 10) || todayIST(),
+                note: settlementNote(group.groupName, expense.description),
+                createdBy: loggedInUser._id,
+                source: { kind: 'settlement', groupId: group._id, expenseId: expense._id },
+            };
+        } else if (wantLinked && linkedRecord) {
+            linkedRecord.from = linkedSides.from;
+            linkedRecord.to = linkedSides.to;
+            linkedRecord.date = String(expense.date || '').slice(0, 10) || linkedRecord.date;
+            linkedRecord.note = settlementNote(group.groupName, expense.description);
+            linkedRecord.updatedBy = loggedInUser._id;
+        } else if (!wantLinked && linkedRecord) {
+            linkedRecord.isDeleted = true;
+            linkedRecord.updatedBy = loggedInUser._id;
+            expense.lendBorrowId = undefined;
+        }
+
         await withTransaction(async (session) => {
             await expense.save({ session });
+            if (newLinked) await LendBorrow.create([newLinked], { session });
+            if (linkedRecord) await linkedRecord.save({ session });
             if (splitUsers) {
                 const totalPaise = Number.isSafeInteger(expense.amountPaise) ? expense.amountPaise : toPaise(expense.amount);
                 const data = buildSplitData(expense._id, splitUsers, totalPaise, newPayer);
@@ -578,7 +657,7 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
             action: 'UPDATED',
             expense,
             payerName: isSettlement || payerIsSender ? null : await partyName(newPayer, group),
-            settlement: isSettlement ? await settlementNames(newPayer, newReceiver, group) : null,
+            settlement: isSettlement ? await settlementNames(newPayer, newReceiver, group, wantLinked) : null,
             counterpart: await counterpartNotice({ expense, group, actor: loggedInUser, verb: 'edited', payer: newPayer, isSettlement }),
         });
 
@@ -630,6 +709,13 @@ expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
         let splitExpense = null;
         await withTransaction(async (session) => {
             await expense.save({ session });
+            if (expense.lendBorrowId) {
+                await LendBorrow.updateOne(
+                    { _id: expense.lendBorrowId, isDeleted: false },
+                    { isDeleted: true, updatedBy: loggedInUser._id },
+                    { session }
+                );
+            }
             if (!expense.isPersonal) {
                 splitExpense = await SplitExpense.findOneAndUpdate(
                     { expenseId, isDeleted: false },
