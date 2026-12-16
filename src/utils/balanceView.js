@@ -18,8 +18,10 @@ const partyFromKey = (key) =>
     key.startsWith('d:') ? { user: null, dummyId: key.slice(2) } : { user: key.slice(2), dummyId: null };
 
 // One group's balances, ready for the client.
-// nets: Map<key, rupees> from computeNetsFromLedger. monthStats is optional.
-const buildGroupBalanceView = ({ group, nets, usersById, meKey, monthStats = null, nameHints = new Map() }) => {
+// nets: Map<key, rupees> from computeNetsFromLedger; netsPaise (optional) the
+// same in whole paise, used when given. monthStats is optional.
+const buildGroupBalanceView = ({ group, nets, netsPaise = null, usersById, meKey, monthStats = null, nameHints = new Map() }) => {
+    const paiseOf = (key) => (netsPaise ? netsPaise.get(key) || 0 : toPaise(nets.get(key) || 0));
     const keys = new Set();
     (group.members || []).forEach((m) => keys.add(`u:${String(m?._id || m)}`));
     (group.dummyMembers || []).forEach((d) => keys.add(`d:${String(d._id)}`));
@@ -35,7 +37,7 @@ const buildGroupBalanceView = ({ group, nets, usersById, meKey, monthStats = nul
         const id = key.slice(2);
         const user = isGuest ? null : usersById.get(id);
         if (isGuest && !guestOf(group, id)) shown.name = nameHints.get(key) || 'Former guest';
-        const netPaise = toPaise(nets.get(key) || 0);
+        const netPaise = paiseOf(key);
         const party = {
             key,
             userId: shown.userId,
@@ -74,7 +76,7 @@ const buildGroupBalanceView = ({ group, nets, usersById, meKey, monthStats = nul
         .filter((p) => !p.settleable && p.netPaise !== 0)
         .map((p) => ({ key: p.key, name: p.name, net: p.net, isGuest: p.isGuest, isDeletedAccount: p.isDeletedAccount }));
 
-    const myNetPaise = toPaise(nets.get(meKey) || 0);
+    const myNetPaise = paiseOf(meKey);
     const view = {
         groupId: String(group._id),
         groupName: group.groupName,
@@ -108,10 +110,11 @@ const buildBalanceViews = async (groups, userId, month = null) => {
 
     const computed = groups.map((group) => {
         const ledger = ledgers.get(String(group._id));
-        const { net } = computeNetsFromLedger(ledger);
+        const { net, netPaise } = computeNetsFromLedger(ledger);
         return {
             group,
             nets: net,
+            netsPaise: netPaise,
             monthStats: month ? computeMonthStats(ledger, month) : null,
             nameHints: nameHintsFromLedger(ledger),
         };

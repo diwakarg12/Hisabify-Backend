@@ -1,6 +1,7 @@
 const Expense = require('../models/expense.model');
 const SplitExpense = require('../models/splitExpense.model');
 const { resolvePayer, resolveType, partyKey } = require('./expenseParties');
+const { toPaise } = require('./money');
 
 // Loads every live group expense and its split for the given groups with
 // exactly two queries, however many groups there are.
@@ -16,11 +17,11 @@ const loadGroupLedgers = async (groups) => {
         isPersonal: false,
         isDeleted: false,
     })
-        .select('groupId amount paidBy createdBy createdFor type description date createdAt')
+        .select('groupId amount amountPaise paidBy createdBy createdFor type description date createdAt')
         .lean();
     const splits = expenses.length
         ? await SplitExpense.find({ expenseId: { $in: expenses.map((e) => e._id) }, isDeleted: false })
-            .select('expenseId splits.user splits.dummyId splits.name splits.splittedAmount')
+            .select('expenseId splits.user splits.dummyId splits.name splits.splittedAmount splits.paise')
             .lean()
         : [];
     // If an expense has more than one live split doc, the last one wins
@@ -34,32 +35,68 @@ const loadGroupLedgers = async (groups) => {
     return ledgers;
 };
 
-// All-time net balance per party ("u:<id>" member, "d:<id>" guest), in rupees.
+// A row saved since #4 carries whole paise on the expense and on every split
+// entry; such a row is summed exactly. Older rows are summed as rupee floats,
+// exactly as before #4, so their balances do not change.
+const isExactRow = (exp, split) =>
+    Number.isSafeInteger(exp.amountPaise) && split.splits.every((s) => Number.isSafeInteger(s.paise));
+
+// Per-party sums kept in two parts: exact paise (new rows) and rupee floats
+// (old rows). rupees() = old float sum + exact paise / 100 (the pre-#4 number
+// for old rows); paise() = toPaise(old float sum) + exact paise.
+const makeTally = () => {
+    const exact = new Map();
+    const legacy = new Map();
+    return {
+        add(key, { paise = 0, rupees = 0 }) {
+            if (paise) exact.set(key, (exact.get(key) || 0) + paise);
+            if (rupees) legacy.set(key, (legacy.get(key) || 0) + rupees);
+            if (!exact.has(key) && !legacy.has(key)) legacy.set(key, 0);
+        },
+        keys: () => new Set([...exact.keys(), ...legacy.keys()]),
+        rupeesMap() {
+            const out = new Map();
+            for (const k of this.keys()) out.set(k, (legacy.get(k) || 0) + (exact.get(k) || 0) / 100);
+            return out;
+        },
+        paiseMap() {
+            const out = new Map();
+            for (const k of this.keys()) out.set(k, toPaise(legacy.get(k) || 0) + (exact.get(k) || 0));
+            return out;
+        },
+    };
+};
+
+// All-time net balance per party ("u:<id>" member, "d:<id>" guest).
+// net: rupees (same numbers as before #4 for old rows); netPaise: whole paise.
 // Positive = the group owes them; negative = they owe the group.
 // Settlements are stored as a one-person split, so the same formula
 // (paid − share) covers expenses and settlements alike.
 // droppedRupees: money on rows whose payer or split had no usable id.
 const computeNetsFromLedger = (ledger) => {
-    const net = new Map();
+    const tally = makeTally();
     let droppedRupees = 0;
-    const add = (key, amount) => {
+    const add = (key, part) => {
         if (!key) {
-            droppedRupees += amount;
+            droppedRupees += part.rupees || (part.paise || 0) / 100;
             return;
         }
-        net.set(key, (net.get(key) || 0) + amount);
+        tally.add(key, part);
     };
 
     for (const { exp, split } of ledger?.rows || []) {
         // Rows without a split are skipped rather than crediting the payer
         // with no matching debts.
         if (!split?.splits?.length) continue;
-        add(partyKey(resolvePayer(exp, ledger.group)), Number(exp.amount) || 0);
+        const exact = isExactRow(exp, split);
+        const payerKey = partyKey(resolvePayer(exp, ledger.group));
+        add(payerKey, exact ? { paise: exp.amountPaise } : { rupees: Number(exp.amount) || 0 });
         for (const s of split.splits) {
-            add(partyKey({ user: s.user, dummyId: s.dummyId }), -(Number(s.splittedAmount) || 0));
+            const key = partyKey({ user: s.user, dummyId: s.dummyId });
+            add(key, exact ? { paise: -s.paise } : { rupees: -(Number(s.splittedAmount) || 0) });
         }
     }
-    return { net, droppedRupees };
+    return { net: tally.rupeesMap(), netPaise: tally.paiseMap(), droppedRupees };
 };
 
 // Month a row belongs to, as "YYYY-MM". The stored date is a "YYYY-MM-DD"
@@ -73,25 +110,29 @@ const monthOf = (exp) => {
 };
 
 // Spending in one month (settlements excluded, rows without splits skipped).
-// Returns rupee floats: totalSpend, and per party what they paid and their share.
+// Returns rupees: totalSpend, and per party what they paid and their share.
+// New rows are added in whole paise, old rows as before.
 const computeMonthStats = (ledger, monthKey) => {
-    const paid = new Map();
-    const share = new Map();
-    let totalSpend = 0;
-    const add = (map, key, amount) => key && map.set(key, (map.get(key) || 0) + amount);
+    const paid = makeTally();
+    const share = makeTally();
+    let totalFloat = 0;
+    let totalPaise = 0;
 
     for (const { exp, split } of ledger?.rows || []) {
         if (!split?.splits?.length) continue;
         if (monthOf(exp) !== monthKey) continue;
         if (resolveType(exp, split) === 'settlement') continue;
-        const amount = Number(exp.amount) || 0;
-        totalSpend += amount;
-        add(paid, partyKey(resolvePayer(exp, ledger.group)), amount);
+        const exact = isExactRow(exp, split);
+        if (exact) totalPaise += exp.amountPaise;
+        else totalFloat += Number(exp.amount) || 0;
+        const payerKey = partyKey(resolvePayer(exp, ledger.group));
+        if (payerKey) paid.add(payerKey, exact ? { paise: exp.amountPaise } : { rupees: Number(exp.amount) || 0 });
         for (const s of split.splits) {
-            add(share, partyKey({ user: s.user, dummyId: s.dummyId }), Number(s.splittedAmount) || 0);
+            const key = partyKey({ user: s.user, dummyId: s.dummyId });
+            if (key) share.add(key, exact ? { paise: s.paise } : { rupees: Number(s.splittedAmount) || 0 });
         }
     }
-    return { totalSpend, paid, share };
+    return { totalSpend: totalFloat + totalPaise / 100, paid: paid.rupeesMap(), share: share.rupeesMap() };
 };
 
 // Name hints for parties that are no longer in the group (removed guests):

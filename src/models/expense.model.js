@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { todayIST } = require('../utils/dates');
 
 const PartySchema = new mongoose.Schema({
     user: { type: mongoose.Schema.ObjectId, ref: "User", default: null },
@@ -11,13 +12,19 @@ const expenseSchema = new mongoose.Schema({
         type: Number,
         required: [true, "Amount is Required"]
     },
+    // Whole paise; set on records saved since #4 (amount = amountPaise / 100).
+    // Missing on older records, whose amount is a rupee float.
+    amountPaise: {
+        type: Number,
+        default: undefined
+    },
     description: {
         type: String,
         required: [true, "Description is Required"]
     },
     date: {
         type: String,
-        default: () => new Date().toISOString().split('T')[0]
+        default: () => todayIST()
     },
     category: {
         type: String,

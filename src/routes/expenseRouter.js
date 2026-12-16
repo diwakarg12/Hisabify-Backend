@@ -21,10 +21,11 @@ const {
     canModifyExpense,
     idStr,
 } = require('../utils/expenseParties');
+const { MoneyError, parseRupeesToPaise, splitEqually, toPaise, fromPaise } = require('../utils/money');
+const { todayIST, checkExpenseDate } = require('../utils/dates');
+const { withTransaction } = require('../utils/db');
 
 const expenseRouter = express.Router();
-
-const MAX_AMOUNT = 10000000;
 
 class HttpError extends Error {
     constructor(status, message) {
@@ -97,7 +98,7 @@ const resolveReceiptImage = async (receiptImage) => {
 };
 
 const sendError = (res, error) => {
-    if (error instanceof HttpError || error instanceof PartyError) {
+    if (error instanceof HttpError || error instanceof PartyError || error instanceof MoneyError) {
         return res.status(error.status).json({ message: error.message });
     }
     if (error?.name === 'ValidationError' || error?.name === 'CastError') {
@@ -108,21 +109,46 @@ const sendError = (res, error) => {
 };
 
 // ─── Helper: build SplitExpense data from splitUsers and amount ──────────────────
-const buildSplitData = (expenseId, splitUsers, amount) => {
-    const amountPerUser = amount / splitUsers.length;
+// Equal split in whole paise that always adds up to the amount. The leftover
+// paise (fewer than the number of people) go to the payer first, then to the
+// others in list order. Entries keep the order of splitUsers.
+const buildSplitData = (expenseId, splitUsers, amountPaise, payer) => {
+    const isPayer = (u) => payer && (
+        (u.userId && payer.user && String(u.userId) === String(payer.user))
+        || (u.dummyId && payer.dummyId && String(u.dummyId) === String(payer.dummyId)));
+    const payerIndex = splitUsers.findIndex(isPayer);
+    const order = splitUsers.map((_, i) => i);
+    if (payerIndex > 0) {
+        order.splice(payerIndex, 1);
+        order.unshift(payerIndex);
+    }
+    const parts = splitEqually(amountPaise, splitUsers.length);
+    const paiseByIndex = new Array(splitUsers.length);
+    order.forEach((idx, k) => { paiseByIndex[idx] = parts[k]; });
+
     return {
         expenseId,
         splitBetween: splitUsers.map(u => ({
             user: u.userId || null,
             dummyId: u.dummyId || null
         })),
-        splits: splitUsers.map(u => ({
+        splits: splitUsers.map((u, i) => ({
             user: u.userId || null,
             dummyId: u.dummyId || null,
             name: u.name || null,
-            splittedAmount: amountPerUser
+            splittedAmount: fromPaise(paiseByIndex[i]),
+            paise: paiseByIndex[i]
         }))
     };
+};
+
+// The date of an expense: today in IST when none is sent; otherwise a real
+// date from the 1st of last month up to 90 days ahead.
+const resolveExpenseDate = (date) => {
+    if (date === undefined || date === null || date === '') return todayIST();
+    const problem = checkExpenseDate(date);
+    if (problem) throw new HttpError(400, problem);
+    return date;
 };
 
 // ─── Helpers for responses and notifications ────────────────────────────────────
@@ -208,10 +234,9 @@ const addExpenseHandler = async (req, res) => {
         const type = req.body?.type === 'settlement' ? 'settlement' : 'expense';
         const { groupId } = req.params;
 
-        const numericAmount = Number(amount);
-        if (amount === undefined || amount === null || amount === "" || !Number.isFinite(numericAmount) || numericAmount <= 0 || numericAmount > MAX_AMOUNT) {
-            return res.status(400).json({ message: `Amount is Required and must be between 0 and ${MAX_AMOUNT}` });
-        }
+        const amountPaise = parseRupeesToPaise(amount);
+        const numericAmount = fromPaise(amountPaise);
+        const expenseDate = resolveExpenseDate(date);
 
         const note = typeof description === 'string' ? description.trim() : '';
         if (type === 'expense' && !note) {
@@ -256,13 +281,14 @@ const addExpenseHandler = async (req, res) => {
 
         const expenseData = {
             amount: numericAmount,
+            amountPaise,
             description: note || 'Settlement',
             category: type === 'settlement'
                 ? 'settlement'
                 : (typeof category === 'string' && category.trim() ? category.trim() : 'other'),
             createdBy: loggedInUser._id,
             createdFor: payer.user || null,
-            date: typeof date === 'string' && date ? date : new Date().toISOString().split("T")[0],
+            date: expenseDate,
             groupId: group ? group._id : null,
             isPersonal: !group,
             receiptImage: type === 'settlement' ? "" : await resolveReceiptImage(receiptImage),
@@ -273,11 +299,14 @@ const addExpenseHandler = async (req, res) => {
             if (receiver) expenseData.settlementTo = receiver;
         }
 
-        const newExpense = await Expense.create(expenseData);
-
-        if (group) {
-            await SplitExpense.create(buildSplitData(newExpense._id, splitUsers, numericAmount));
-        }
+        // The expense and its split are saved together or not at all.
+        const newExpense = await withTransaction(async (session) => {
+            const [created] = await Expense.create([expenseData], { session });
+            if (group) {
+                await SplitExpense.create([buildSplitData(created._id, splitUsers, amountPaise, payer)], { session });
+            }
+            return created;
+        });
 
         await logEvent({
             action: !group ? 'PERSONAL_EXPENSE_ADDED' : (type === 'settlement' ? 'GROUP_SETTLEMENT_ADDED' : 'GROUP_EXPENSE_ADDED'),
@@ -488,7 +517,12 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
         if (type === 'expense' && category !== undefined && typeof category === 'string' && category.trim()) {
             expense.category = category.trim();
         }
-        if (date !== undefined && typeof date === 'string' && date) expense.date = date;
+        // The date is checked only when it changes, so an older expense can
+        // still be edited without touching its date.
+        // (Some older records store a full timestamp, so only the day is compared.)
+        if (date !== undefined && date !== null && date !== '' && date !== String(expense.date || '').slice(0, 10)) {
+            expense.date = resolveExpenseDate(date);
+        }
 
         if (type === 'expense' && receiptImage !== undefined && receiptImage !== expense.receiptImage) {
             expense.receiptImage = await resolveReceiptImage(receiptImage);
@@ -506,15 +540,22 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
         }
 
         // PRICE LOCK: Amount cannot be changed after creation!
-        await expense.save();
-
-        if (splitUsers) {
-            await SplitExpense.findOneAndUpdate(
-                { expenseId, isDeleted: false },
-                buildSplitData(expenseId, splitUsers, expense.amount),
-                { new: true }
-            );
-        }
+        // The expense and its split are saved together or not at all. A
+        // rebuilt split uses the stored paise (older records: their rupee
+        // amount in paise); if the split doc is missing, one is created.
+        await withTransaction(async (session) => {
+            await expense.save({ session });
+            if (splitUsers) {
+                const totalPaise = Number.isSafeInteger(expense.amountPaise) ? expense.amountPaise : toPaise(expense.amount);
+                const data = buildSplitData(expense._id, splitUsers, totalPaise, newPayer);
+                const updated = await SplitExpense.findOneAndUpdate(
+                    { expenseId, isDeleted: false },
+                    data,
+                    { new: true, session }
+                );
+                if (!updated) await SplitExpense.create([data], { session });
+            }
+        });
 
         await logEvent({
             action: type === 'settlement' ? 'SETTLEMENT_UPDATED' : 'EXPENSE_UPDATED',
@@ -584,19 +625,21 @@ expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
         const payer = group ? resolvePayer(expense, group) : null;
         const receiver = type === 'settlement' ? resolveSettlementTo(expense, currentSplit) : null;
 
+        // The expense and its split are deleted together or not at all.
         expense.isDeleted = true;
-        await expense.save();
-
         let splitExpense = null;
-        if (!expense.isPersonal) {
-            splitExpense = await SplitExpense.findOneAndUpdate(
-                { expenseId, isDeleted: false },
-                { isDeleted: true },
-                { new: true }
-            )
-                .populate("splitBetween.user", "firstName lastName email")
-                .lean();
-        }
+        await withTransaction(async (session) => {
+            await expense.save({ session });
+            if (!expense.isPersonal) {
+                splitExpense = await SplitExpense.findOneAndUpdate(
+                    { expenseId, isDeleted: false },
+                    { isDeleted: true },
+                    { new: true, session }
+                )
+                    .populate({ path: "splitBetween.user", select: "firstName lastName email", options: { session } })
+                    .lean();
+            }
+        });
 
         await logEvent({
             action: type === 'settlement' ? 'SETTLEMENT_DELETED' : 'EXPENSE_DELETED',

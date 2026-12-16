@@ -34,6 +34,11 @@ const splitExpenseSchema = new mongoose.Schema({
         splittedAmount: {
             type: Number,
             required: [true, 'splitted amount is required']
+        },
+        // Whole paise (splittedAmount = paise / 100); missing on older records.
+        paise: {
+            type: Number,
+            default: undefined
         }
     }],
     isDeleted: {
