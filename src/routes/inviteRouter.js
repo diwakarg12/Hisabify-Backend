@@ -5,6 +5,7 @@ const User = require('../models/user.model');
 const Invitation = require('../models/invitation.model');
 const logEvent = require('../utils/logger');
 const { assertGroupMember, isValidId } = require('../utils/groupAccess');
+const { notifyInviteSent, notifyInviteAnswered, withdrawInvites } = require('../utils/notificationHelper');
 const inviteRouter = express.Router();
 
 inviteRouter.post('/send/:groupId', userAuth, async (req, res) => {
@@ -67,6 +68,7 @@ inviteRouter.post('/send/:groupId', userAuth, async (req, res) => {
             },
         };
         await logEvent(logData);
+        await notifyInviteSent({ invitation: invite, group, inviter: loggedInUser });
 
         res.status(200).json({ message: `You have Invited ${user.firstName} successfully!`, invitation: invite })
 
@@ -84,9 +86,11 @@ inviteRouter.get('/view/received-request', userAuth, async (req, res) => {
             return res.status(401).json({ message: "You are not Authorized, Please login" })
         }
 
-        const receivedInvitations = await Invitation.find({ invitedTo: loggedInUser._id, status: 'pending' })
-            .populate('groupId', "groupName")
-            .populate('invitedBy', "firstName lastName email");
+        // #13: invitations to groups deleted earlier can't be accepted, so they aren't listed.
+        const receivedInvitations = (await Invitation.find({ invitedTo: loggedInUser._id, status: 'pending' })
+            .populate('groupId', "groupName isDeleted")
+            .populate('invitedBy', "firstName lastName email"))
+            .filter((i) => i.groupId && !i.groupId.isDeleted);
 
         if (receivedInvitations.length === 0) {
             return res.status(200).json({
@@ -176,12 +180,11 @@ inviteRouter.post('/review/:status/:requestId/:groupId', userAuth, async (req, r
             invitation.status = status;
             await invitation.save();
 
+            let after = group;
             if (status === 'accepted') {
-
-                await Group.findByIdAndUpdate(group._id, { $addToSet: { members: loggedInUser._id } });
-                // await Invitation.findByIdAndDelete(requestId);
-
+                after = await Group.findByIdAndUpdate(group._id, { $addToSet: { members: loggedInUser._id } }, { new: true }).lean();
             }
+            await notifyInviteAnswered({ invitation, group: after, invitee: loggedInUser, accepted: status === 'accepted' });
         } else if (status === "cancelled") {
             if (
                 String(invitation.invitedBy) !== String(loggedInUser._id) &&
@@ -192,6 +195,7 @@ inviteRouter.post('/review/:status/:requestId/:groupId', userAuth, async (req, r
 
             invitation.status = "cancelled";
             await invitation.save();
+            await withdrawInvites([invitation]);
 
         } else {
             return res.status(400).json({ message: "Invalid status" });

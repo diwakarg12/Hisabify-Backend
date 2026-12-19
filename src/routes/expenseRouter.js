@@ -7,9 +7,8 @@ const { isAllowedImageDataUri } = require('../utils/apiValidation');
 const { assertGroupMember, isGroupMember, isValidId } = require('../utils/groupAccess');
 const { isOwnUpload, uploadLegacyDataUri } = require('../utils/uploads');
 const logEvent = require('../utils/logger');
-const { notifyGroupMembers, fullName } = require('../utils/notificationHelper');
+const { notifyGroupMembers, notifyPersonal, fullName } = require('../utils/notificationHelper');
 const User = require('../models/user.model');
-const Notification = require('../models/notification.model');
 const {
     PartyError,
     partyFromInput,
@@ -685,7 +684,7 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
         const prevPayerId = idStr(previousPayer?.user);
         if (prevPayerId && prevPayerId !== String(loggedInUser._id) && prevPayerId !== idStr(newPayer.user) && isGroupMember(group, prevPayerId)) {
             const newPayerName = await partyName(newPayer, group);
-            await Notification.create({
+            await notifyPersonal({
                 recipient: prevPayerId,
                 sender: loggedInUser._id,
                 groupId: group._id,
@@ -694,7 +693,7 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
                 title: `Payer changed in ${group.groupName}`,
                 message: `${fullName(loggedInUser)} changed who paid for "${expense.description}" (₹${expense.amount}) from you to ${newPayerName}`,
                 amount: expense.amount,
-            }).catch((err) => console.error('Previous-payer notification failed:', err.message));
+            });
         }
 
         const enriched = await loadEnrichedGroupExpense(expense._id, group);

@@ -9,7 +9,8 @@ const { assertGroupMember } = require('../utils/groupAccess');
 const { MONTH_RE, buildBalanceViews, summarize } = require('../utils/balanceView');
 const { withTransaction } = require('../utils/db');
 const { removeMember, MembershipError } = require('../utils/membership');
-const { notifyMemberLeft } = require('../utils/notificationHelper');
+const { notifyMemberLeft, notifyRemoved, notifyGroupDeleted, withdrawInvites } = require('../utils/notificationHelper');
+const Invitation = require('../models/invitation.model');
 
 // Removing someone with an unsettled balance would make that money silently
 // disappear from the group's books, so it is refused until they settle up.
@@ -412,6 +413,7 @@ groupRouter.post('/remove-user/:groupId/:userId', userAuth, async (req, res) => 
                 removedUserEmail: user.email
             },
         });
+        await notifyRemoved({ group, removedUserId: user._id, actor: loggedInUser });
 
         res.status(200).json({
             message: `${user.firstName} has been removed`,
@@ -499,6 +501,14 @@ groupRouter.delete('/delete/:groupId', userAuth, async (req, res) => {
 
         group.isDeleted = true;
         await group.save();
+
+        // #13 (D3): the group's pending invitations can't be accepted any more.
+        const pending = await Invitation.find({ groupId: group._id, status: 'pending' }).select('_id invitedTo').lean();
+        if (pending.length) {
+            await Invitation.updateMany({ _id: { $in: pending.map((i) => i._id) } }, { $set: { status: 'cancelled' } });
+            await withdrawInvites(pending);
+        }
+        await notifyGroupDeleted({ group, actor: loggedInUser });
 
         await logEvent({
             action: "GROUP_DELETED",

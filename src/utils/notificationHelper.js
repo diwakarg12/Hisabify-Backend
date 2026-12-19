@@ -3,6 +3,7 @@ const User = require('../models/user.model');
 const Notification = require('../models/notification.model');
 const logEvent = require('./logger');
 const { wants } = require('./userSettings');
+const { signal, signalMany } = require('./realtime');
 
 // Recipients (ids) who have this kind of notification on (#12 settings).
 // `always` (an id or null) is kept whatever its settings say.
@@ -38,6 +39,7 @@ const notifyGroupMembers = async ({ groupId, senderId, action, expense, payerNam
     const senderName = fullName(sender);
 
     const counterpartId = counterpart?.userId ? String(counterpart.userId) : null;
+    const allMembers = (group.members || []).map(String);
 
     // Members who turned this kind off get nothing, except the counterpart:
     // a change to an expense they recorded or paid is always told.
@@ -49,7 +51,11 @@ const notifyGroupMembers = async ({ groupId, senderId, action, expense, payerNam
       counterpartId
     );
 
-    if (recipientIds.length === 0) return;
+    if (recipientIds.length === 0) {
+      // Nobody gets a notification, but open lists still refresh (#13).
+      await signal(allMembers, { t: 'group', id: String(group._id) });
+      return;
+    }
 
     const expenseTitle = expense?.description || expense?.category || 'expense';
     const amount = expense?.amount || 0;
@@ -100,6 +106,12 @@ const notifyGroupMembers = async ({ groupId, senderId, action, expense, payerNam
     });
 
     await Notification.insertMany(notificationDocs);
+    // #13: every member's open lists refresh (also the actor's other devices
+    // and members who turned this kind off); recipients' badges update.
+    await signalMany([
+      [allMembers, { t: 'group', id: String(group._id) }],
+      [recipientIds, { t: 'notif' }],
+    ]);
 
     for (const doc of notificationDocs) {
       await logEvent({
@@ -129,7 +141,11 @@ const notifyLendBorrow = async ({ record, actor, recipientId, action, shared = f
   try {
     if (!recipientId || String(recipientId) === String(actor._id)) return;
     const [recipient] = await filterByPreference([String(recipientId)], 'lendBorrow');
-    if (!recipient) return;
+    if (!recipient) {
+      // No notification, but their open Lend & Borrow list refreshes (#13).
+      await signal([recipientId], { t: 'lb' });
+      return;
+    }
     const { formatDay } = require('./lendBorrow');
     const actorName = fullName(actor);
     const recipientLent = String(record.from?.user || '') === String(recipientId);
@@ -168,6 +184,10 @@ const notifyLendBorrow = async ({ record, actor, recipientId, action, shared = f
       message,
       amount: record.amount,
     });
+    await signalMany([
+      [[recipientId], { t: 'lb' }],
+      [[recipientId], { t: 'notif' }],
+    ]);
     await logEvent({
       action: `LEND_BORROW_NOTIFY_${action}`,
       description: message,
@@ -217,9 +237,179 @@ const notifyMemberLeft = async ({ group, leaver, newOwnerId = null, reason = 'le
       });
     }
     if (docs.length) await Notification.insertMany(docs);
+    await signalMany([
+      [[...(group.members || []).map(String), String(leaver._id)], { t: 'group', id: String(group._id) }],
+      [docs.map((d) => d.recipient), { t: 'notif' }],
+    ]);
   } catch (error) {
     console.error('Failed to send member-left notifications:', error.message);
   }
 };
 
-module.exports = { notifyGroupMembers, notifyLendBorrow, notifyMemberLeft, fullName, filterByPreference };
+// ─── #13: personal notifications, invitations and membership ────────────────
+
+const idOf = (v) => (v ? String(v._id || v) : null);
+
+/**
+ * One notification that is always sent (not subject to preferences), e.g. the
+ * previous payer of an edited expense. Best effort.
+ */
+const notifyPersonal = async (doc) => {
+  try {
+    await Notification.create(doc);
+    await signal([doc.recipient], { t: 'notif' });
+  } catch (error) {
+    console.error('Personal notification failed:', error.message);
+  }
+};
+
+/** An invitation was sent: the invited person is told (always). */
+const notifyInviteSent = async ({ invitation, group, inviter }) => {
+  try {
+    const name = fullName(inviter);
+    await Notification.create({
+      recipient: invitation.invitedTo,
+      sender: inviter._id,
+      groupId: group._id,
+      invitationId: invitation._id,
+      action: 'INVITED',
+      title: `Invitation to ${group.groupName}`,
+      message: `${name} invited you to ${group.groupName}`,
+      amount: 0,
+    });
+    await signal([invitation.invitedTo], { t: 'invite' });
+  } catch (error) {
+    console.error('Invite notification failed:', error.message);
+  }
+};
+
+/**
+ * The invited person accepted or declined.
+ *  - the inviter (and the owner, if different and still members) are always told;
+ *  - on accept, the other members are told by their "members" preference;
+ *  - the invited person's own INVITED notification is marked read.
+ * `group` is the group after the change (members include the new member on accept).
+ */
+const notifyInviteAnswered = async ({ invitation, group, invitee, accepted }) => {
+  try {
+    const name = fullName(invitee);
+    const inviteeId = idOf(invitee._id);
+    const members = (group.members || []).map(idOf);
+    const personal = [...new Set([idOf(invitation.invitedBy), idOf(group.createdBy)])]
+      .filter((id) => id && id !== inviteeId && members.includes(id));
+
+    const docs = personal.map((id) => ({
+      recipient: id,
+      sender: invitee._id,
+      groupId: group._id,
+      invitationId: invitation._id,
+      action: accepted ? 'INVITE_ACCEPTED' : 'INVITE_DECLINED',
+      title: accepted ? `${name} joined ${group.groupName}` : `${name} declined your invitation`,
+      message: accepted
+        ? `${name} accepted the invitation and joined ${group.groupName}`
+        : `${name} declined the invitation to ${group.groupName}`,
+      amount: 0,
+    }));
+
+    if (accepted) {
+      const others = await filterByPreference(
+        members.filter((id) => id !== inviteeId && !personal.includes(id)),
+        'groupMembers'
+      );
+      for (const id of others) {
+        docs.push({
+          recipient: id,
+          sender: invitee._id,
+          groupId: group._id,
+          action: 'JOINED',
+          title: `${name} joined ${group.groupName}`,
+          message: `${name} joined ${group.groupName}`,
+          amount: 0,
+        });
+      }
+    }
+
+    if (docs.length) await Notification.insertMany(docs);
+    await Notification.updateMany(
+      { recipient: invitee._id, invitationId: invitation._id, action: 'INVITED' },
+      { $set: { isRead: true } }
+    );
+    const signals = [[docs.map((d) => d.recipient), { t: 'notif' }], [[inviteeId], { t: 'invite' }]];
+    if (accepted) signals.push([members, { t: 'group', id: String(group._id) }]);
+    await signalMany(signals);
+  } catch (error) {
+    console.error('Invite answer notification failed:', error.message);
+  }
+};
+
+/** Invitations were cancelled: their INVITED notifications go away, nothing new is sent (D2). */
+const withdrawInvites = async (invitations) => {
+  try {
+    const list = (invitations || []).filter(Boolean);
+    if (list.length === 0) return;
+    await Notification.deleteMany({ invitationId: { $in: list.map((i) => i._id) }, action: 'INVITED' });
+    await signal(list.map((i) => idOf(i.invitedTo)), { t: 'invite' });
+  } catch (error) {
+    console.error('Invite withdrawal failed:', error.message);
+  }
+};
+
+/** The owner removed a member: the removed person is always told. `group` has the remaining members. */
+const notifyRemoved = async ({ group, removedUserId, actor }) => {
+  try {
+    await Notification.create({
+      recipient: removedUserId,
+      sender: actor._id,
+      groupId: group._id,
+      action: 'REMOVED',
+      title: `Removed from ${group.groupName}`,
+      message: `${fullName(actor)} removed you from ${group.groupName}`,
+      amount: 0,
+    });
+    await signalMany([
+      [[...(group.members || []).map(idOf), String(removedUserId)], { t: 'group', id: String(group._id) }],
+      [[removedUserId], { t: 'notif' }],
+    ]);
+  } catch (error) {
+    console.error('Removed-member notification failed:', error.message);
+  }
+};
+
+/** The owner deleted a group: the other members are told by their "members" preference (D3). */
+const notifyGroupDeleted = async ({ group, actor }) => {
+  try {
+    const members = (group.members || []).map(idOf);
+    const recipients = await filterByPreference(members.filter((id) => id !== idOf(actor._id)), 'groupMembers');
+    if (recipients.length) {
+      await Notification.insertMany(recipients.map((id) => ({
+        recipient: id,
+        sender: actor._id,
+        groupId: group._id,
+        action: 'GROUP_DELETED',
+        title: `${group.groupName} was deleted`,
+        message: `${fullName(actor)} deleted the group ${group.groupName}`,
+        amount: 0,
+      })));
+    }
+    await signalMany([
+      [members, { t: 'group', id: String(group._id) }],
+      [recipients, { t: 'notif' }],
+    ]);
+  } catch (error) {
+    console.error('Group-deleted notification failed:', error.message);
+  }
+};
+
+module.exports = {
+  notifyGroupMembers,
+  notifyLendBorrow,
+  notifyMemberLeft,
+  notifyPersonal,
+  notifyInviteSent,
+  notifyInviteAnswered,
+  withdrawInvites,
+  notifyRemoved,
+  notifyGroupDeleted,
+  fullName,
+  filterByPreference,
+};

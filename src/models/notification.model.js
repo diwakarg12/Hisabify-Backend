@@ -28,10 +28,20 @@ const notificationSchema = new mongoose.Schema(
       ref: 'Expense',
       default: null,
     },
+    // Invitation events (#13).
+    invitationId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Invitation',
+      default: null,
+    },
     action: {
       type: String,
       // LEFT / OWNER_CHANGED: a member left a group (#12).
-      enum: ['ADDED', 'UPDATED', 'DELETED', 'SETTLED', 'LEFT', 'OWNER_CHANGED'],
+      // INVITED ... GROUP_DELETED: invitations and membership (#13).
+      enum: [
+        'ADDED', 'UPDATED', 'DELETED', 'SETTLED', 'LEFT', 'OWNER_CHANGED',
+        'INVITED', 'INVITE_ACCEPTED', 'INVITE_DECLINED', 'JOINED', 'REMOVED', 'GROUP_DELETED',
+      ],
       required: true,
     },
     title: {
