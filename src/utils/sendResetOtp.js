@@ -1,35 +1,16 @@
-const nodemailer = require('nodemailer');
-
+// Password-reset code email. Kept as its own module (tests replace it), but the
+// sending itself is done by utils/mailer.js.
 const sendResetOtp = async (email, otp) => {
-    const emailUser = process.env.EMAIL_USER?.trim();
-    // Google App Passwords are shown with spaces; strip them if they were pasted that way.
-    const emailPass = process.env.EMAIL_PASS ? process.env.EMAIL_PASS.replace(/\s+/g, '') : '';
-
-    if (!emailUser || !emailPass) {
-        throw new Error("Email configuration error: EMAIL_USER or EMAIL_PASS is missing in server environment variables.");
-    }
-
-    const transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: {
-            user: emailUser,
-            pass: emailPass,
-        },
-    });
-
-    const mailOptions = {
-        from: emailUser,
+    await require('./mailer').sendMail({
         to: email,
         subject: 'Hisabify Password Reset OTP',
         html: `
             <h2>Password Reset OTP</h2>
             <p>Your OTP is:</p>
-            <h1>${otp}</h1>
+            <h1>${String(otp).replace(/\D/g, '')}</h1>
             <p>This OTP will expire in 15 minutes.</p>
         `,
-    };
-
-    await transporter.sendMail(mailOptions);
+    });
     console.log('OTP Email Sent');
 };
 

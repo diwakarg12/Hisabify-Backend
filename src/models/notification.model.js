@@ -30,7 +30,8 @@ const notificationSchema = new mongoose.Schema(
     },
     action: {
       type: String,
-      enum: ['ADDED', 'UPDATED', 'DELETED', 'SETTLED'],
+      // LEFT / OWNER_CHANGED: a member left a group (#12).
+      enum: ['ADDED', 'UPDATED', 'DELETED', 'SETTLED', 'LEFT', 'OWNER_CHANGED'],
       required: true,
     },
     title: {

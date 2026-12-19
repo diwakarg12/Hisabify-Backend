@@ -24,6 +24,7 @@ const messageRouter = require('./routes/messageRouter');
 const notificationRouter = require('./routes/notificationRouter');
 const lendBorrowRouter = require('./routes/lendBorrowRouter');
 const uploadRouter = require('./routes/uploadRouter');
+const exportRouter = require('./routes/exportRouter');
 
 const app = express();
 
@@ -128,6 +129,7 @@ apiRouter.use('/message', messageRouter);
 apiRouter.use('/notification', notificationRouter);
 apiRouter.use('/lend-borrow', lendBorrowRouter);
 apiRouter.use('/uploads', uploadRouter);
+apiRouter.use('/export', exportRouter);
 
 // /api/... for new clients (standard response shape); the old paths stay for
 // installed PWAs that still run the previous client, with their exact shape.

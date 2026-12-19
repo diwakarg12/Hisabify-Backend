@@ -1,4 +1,20 @@
 const mongoose = require('mongoose');
+const { settingsFor } = require('../utils/userSettings');
+
+// Settings (#12). Stored only once the user changes one; a missing value is
+// read as its default by utils/userSettings.settingsFor (nothing migrated).
+const settingsSchema = new mongoose.Schema({
+    defaultCategory: { type: String, default: undefined },
+    notifications: {
+        type: new mongoose.Schema({
+            groupExpenses: { type: Boolean, default: undefined },
+            settlements: { type: Boolean, default: undefined },
+            lendBorrow: { type: Boolean, default: undefined },
+            groupMembers: { type: Boolean, default: undefined },
+        }, { _id: false }),
+        default: undefined,
+    },
+}, { _id: false });
 
 const userSchema = new mongoose.Schema({
     firstName: {
@@ -61,6 +77,31 @@ const userSchema = new mongoose.Schema({
         type: Number,
         default: 0
     },
+    settings: {
+        type: settingsSchema,
+        default: undefined
+    },
+    // Email change (#12): the new address waits here until the code sent to it is entered.
+    pendingEmail: {
+        type: String,
+        default: null,
+        select: false
+    },
+    emailOtp: {
+        type: String,
+        default: null,
+        select: false
+    },
+    emailOtpExpiry: {
+        type: Date,
+        default: null,
+        select: false
+    },
+    emailOtpAttempts: {
+        type: Number,
+        default: 0,
+        select: false
+    },
     income: {
         type: Number,
         default: 0,
@@ -73,9 +114,14 @@ const userSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 // Never serialise secrets, even if a query explicitly selected them.
-const SENSITIVE_FIELDS = ['password', 'resetOtp', 'resetOtpExpiry', 'resetOtpAttempts', 'tokenVersion', '__v'];
+const SENSITIVE_FIELDS = [
+    'password', 'resetOtp', 'resetOtpExpiry', 'resetOtpAttempts', 'tokenVersion', '__v',
+    'pendingEmail', 'emailOtp', 'emailOtpExpiry', 'emailOtpAttempts',
+];
 const stripSensitive = (doc, ret) => {
     SENSITIVE_FIELDS.forEach((field) => delete ret[field]);
+    // Clients always get every setting, with defaults filled in.
+    ret.settings = settingsFor(ret);
     return ret;
 };
 userSchema.set('toJSON', { transform: stripSensitive });

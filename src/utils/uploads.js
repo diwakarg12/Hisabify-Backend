@@ -92,7 +92,40 @@ const uploadLegacyDataUri = async (dataUri, kind, userId) => {
     return result.secure_url;
 };
 
+// Deleting images (#12, account delete). A local stub may stand in for
+// Cloudinary in tests; never in production.
+const destroyUrl = (env = process.env) => {
+    if (env.NODE_ENV !== 'production' && env.CLOUDINARY_DESTROY_URL) return env.CLOUDINARY_DESTROY_URL;
+    return `https://api.cloudinary.com/v1_1/${cloudName(env)}/image/destroy`;
+};
+
+// public_id of one of our own images, or null.
+const publicIdOf = (url) => {
+    const m = /\/image\/upload\/(?:v\d+\/)?(.+)\.[a-z0-9]+$/i.exec(String(url || ''));
+    return m ? m[1] : null;
+};
+
+// Deletes an image only if it is this user's own signed upload of this kind
+// (never someone else's, never a group receipt passed by mistake as another kind).
+// Returns true when Cloudinary confirmed it. Never throws.
+const destroyOwnUpload = async (url, kind, userId, env = process.env) => {
+    try {
+        if (!isOwnUpload(url, kind, userId, env) || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_SECRET_KEY) return false;
+        const params = { public_id: publicIdOf(url), timestamp: String(Math.floor(Date.now() / 1000)) };
+        const signature = cloudinary.utils.api_sign_request(params, env.CLOUDINARY_SECRET_KEY);
+        const body = new URLSearchParams({ ...params, api_key: env.CLOUDINARY_API_KEY, signature });
+        const res = await fetch(destroyUrl(env), { method: 'POST', body });
+        const json = await res.json().catch(() => ({}));
+        return res.ok && json.result === 'ok';
+    } catch (error) {
+        console.error('Image delete failed:', error.message);
+        return false;
+    }
+};
+
 module.exports = {
+    destroyOwnUpload,
+    publicIdOf,
     FORMATS,
     KINDS,
     UploadError,

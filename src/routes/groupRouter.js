@@ -7,6 +7,9 @@ const { rateLimit } = require('../middlewares/rateLimit.middleware');
 const { netFor } = require('../utils/groupBalances');
 const { assertGroupMember } = require('../utils/groupAccess');
 const { MONTH_RE, buildBalanceViews, summarize } = require('../utils/balanceView');
+const { withTransaction } = require('../utils/db');
+const { removeMember, MembershipError } = require('../utils/membership');
+const { notifyMemberLeft } = require('../utils/notificationHelper');
 
 // Removing someone with an unsettled balance would make that money silently
 // disappear from the group's books, so it is refused until they settle up.
@@ -395,8 +398,7 @@ groupRouter.post('/remove-user/:groupId/:userId', userAuth, async (req, res) => 
             return res.status(409).json({ message: balanceBlockMessage(`${user.firstName} ${user.lastName || ''}`.trim(), memberNet), balance: memberNet });
         }
 
-        group.members = group.members.filter(member => member.toString() !== userId);
-        await group.save();
+        await withTransaction((session) => removeMember(group, user._id, { session }));
 
         await logEvent({
             action: 'USER_REMOVED_FROM_GROUP',
@@ -419,6 +421,60 @@ groupRouter.post('/remove-user/:groupId/:userId', userAuth, async (req, res) => 
         });
     } catch (error) {
         res.status(500).json({ message: error?.message });
+    }
+});
+
+// ─── LEAVE GROUP (#12) ───────────────────────────────────────────────────────
+// Any member may leave once their balance is settled. When the owner leaves,
+// the member they choose (newOwnerId) takes over, or by default the member who
+// has been in the group longest.
+groupRouter.post('/leave/:groupId', userAuth, async (req, res) => {
+    try {
+        const me = req.user;
+        const access = await assertGroupMember(req.params.groupId, me._id);
+        if (!access.group) {
+            return res.status(access.status).json({ message: access.message });
+        }
+        const group = access.group;
+        const newOwnerId = req.body?.newOwnerId ? String(req.body.newOwnerId) : null;
+
+        const net = await netFor(group, `u:${me._id}`);
+        if (Math.abs(net) >= 0.01) {
+            const message = net > 0
+                ? `You are still owed ₹${net} in this group. Settle up before leaving.`
+                : `You still owe ₹${Math.abs(net)} in this group. Settle up before leaving.`;
+            return res.status(409).json({ message, balance: net });
+        }
+
+        let result;
+        try {
+            result = await withTransaction(async (session) => {
+                const fresh = await Group.findOne({ _id: group._id, isDeleted: false }).session(session);
+                if (!fresh) throw new MembershipError(404, "Group Not Found");
+                return { ...(await removeMember(fresh, me._id, { session, newOwnerId })), group: fresh };
+            });
+        } catch (error) {
+            if (error instanceof MembershipError) return res.status(error.status).json({ message: error.message });
+            throw error;
+        }
+
+        await logEvent({
+            action: 'USER_LEFT_GROUP',
+            description: 'User left the group',
+            performedBy: me._id,
+            group: group._id,
+            meta: { groupName: group.groupName, newOwner: result.newOwnerId },
+        });
+        await notifyMemberLeft({ group: result.group, leaver: me, newOwnerId: result.newOwnerId });
+
+        res.status(200).json({
+            message: `You left ${group.groupName}`,
+            groupId: String(group._id),
+            newOwnerId: result.newOwnerId,
+        });
+    } catch (error) {
+        console.error("Leave group failed:", error.message);
+        res.status(500).json({ message: "Failed to leave the group. Please try again." });
     }
 });
 

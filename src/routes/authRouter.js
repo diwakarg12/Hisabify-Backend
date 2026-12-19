@@ -2,7 +2,6 @@ const express = require('express');
 const User = require('../models/user.model');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
-const crypto = require('crypto');
 const validator = require('validator');
 const sendResetOtp = require('../utils/sendResetOtp');
 const { signupValidation, loginValidation, STRONG_PASSWORD_MESSAGE } = require('../utils/apiValidation');
@@ -12,8 +11,7 @@ const { rateLimit, clientIp, normalise } = require('../middlewares/rateLimit.mid
 const userAuth = require('../middlewares/userAuth.middleware');
 const authRouter = express.Router();
 
-const OTP_TTL_MS = 15 * 60 * 1000;
-const MAX_OTP_ATTEMPTS = 5;
+const { OTP_TTL_MS, MAX_OTP_ATTEMPTS, newOtp, hashOtp, safeEqualHex } = require('../utils/otp');
 const GENERIC_OTP_MESSAGE = "If an account exists for this email, an OTP has been sent to it";
 
 const MINUTE = 60 * 1000;
@@ -103,17 +101,7 @@ const requireValidEmail = validateWith((body) => {
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', 10);
 
 
-// OTPs are stored as an HMAC keyed by the server secret and the user id, so a
-// leaked database row cannot be brute-forced offline across 900k candidates.
-const hashOtp = (otp, userId) => crypto
-    .createHmac('sha256', `${process.env.JWT_SECRET}:${userId}`)
-    .update(String(otp).trim())
-    .digest('hex');
-
-const safeEqualHex = (a, b) => {
-    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
-};
+// OTP hashing and comparison live in utils/otp.js (shared with the email change, #12).
 
 authRouter.post('/signup', validateWith(signupValidation), signupLimiter, async (req, res) => {
     try {
@@ -218,7 +206,7 @@ authRouter.post('/send-reset-otp', requireValidEmail, sendOtpIpLimiter, sendOtpE
             return res.status(200).json({ message: GENERIC_OTP_MESSAGE });
         }
 
-        const otp = crypto.randomInt(100000, 1000000).toString();
+        const otp = newOtp();
 
         user.resetOtp = hashOtp(otp, user._id);
         user.resetOtpExpiry = new Date(Date.now() + OTP_TTL_MS);

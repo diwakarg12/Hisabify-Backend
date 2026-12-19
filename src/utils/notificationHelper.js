@@ -2,6 +2,16 @@ const Group = require('../models/group.model');
 const User = require('../models/user.model');
 const Notification = require('../models/notification.model');
 const logEvent = require('./logger');
+const { wants } = require('./userSettings');
+
+// Recipients (ids) who have this kind of notification on (#12 settings).
+// `always` (an id or null) is kept whatever its settings say.
+const filterByPreference = async (recipientIds, key, always = null) => {
+  if (recipientIds.length === 0) return [];
+  const users = await User.find({ _id: { $in: recipientIds } }).select('settings').lean();
+  const on = new Set(users.filter((u) => wants(u, key)).map((u) => String(u._id)));
+  return recipientIds.filter((id) => on.has(String(id)) || (always && String(id) === String(always)));
+};
 
 const fullName = (u) => (u ? `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'A member' : 'A member');
 
@@ -27,9 +37,17 @@ const notifyGroupMembers = async ({ groupId, senderId, action, expense, payerNam
     const sender = await User.findById(senderId).select('firstName lastName').lean();
     const senderName = fullName(sender);
 
-    const recipientIds = (group.members || [])
-      .map((id) => id.toString())
-      .filter((id) => id !== senderId.toString());
+    const counterpartId = counterpart?.userId ? String(counterpart.userId) : null;
+
+    // Members who turned this kind off get nothing, except the counterpart:
+    // a change to an expense they recorded or paid is always told.
+    const recipientIds = await filterByPreference(
+      (group.members || [])
+        .map((id) => id.toString())
+        .filter((id) => id !== senderId.toString()),
+      settlement ? 'settlements' : 'groupExpenses',
+      counterpartId
+    );
 
     if (recipientIds.length === 0) return;
 
@@ -65,8 +83,6 @@ const notifyGroupMembers = async ({ groupId, senderId, action, expense, payerNam
       title = `Expense removed in ${group.groupName}`;
       message = `${senderName} deleted "${expenseTitle}"${paidByText} from ${group.groupName}`;
     }
-
-    const counterpartId = counterpart?.userId ? String(counterpart.userId) : null;
 
     const notificationDocs = recipientIds.map((recipientId) => {
       const personal = counterpartId && recipientId === counterpartId;
@@ -112,6 +128,8 @@ const notifyGroupMembers = async ({ groupId, senderId, action, expense, payerNam
 const notifyLendBorrow = async ({ record, actor, recipientId, action, shared = false, previousDirection = null }) => {
   try {
     if (!recipientId || String(recipientId) === String(actor._id)) return;
+    const [recipient] = await filterByPreference([String(recipientId)], 'lendBorrow');
+    if (!recipient) return;
     const { formatDay } = require('./lendBorrow');
     const actorName = fullName(actor);
     const recipientLent = String(record.from?.user || '') === String(recipientId);
@@ -162,4 +180,46 @@ const notifyLendBorrow = async ({ record, actor, recipientId, action, shared = f
   }
 };
 
-module.exports = { notifyGroupMembers, notifyLendBorrow, fullName };
+/**
+ * A member left a group (#12). The remaining members who have "Members leaving
+ * my groups" on are told; a new owner is always told, with their own message.
+ *  - group:      the group after the change (members already updated)
+ *  - leaver:     the user who left ({ _id, firstName, lastName })
+ *  - newOwnerId: set when ownership passed to someone
+ *  - reason:     'left' | 'deleted' (the account was deleted)
+ */
+const notifyMemberLeft = async ({ group, leaver, newOwnerId = null, reason = 'left' }) => {
+  try {
+    const name = fullName(leaver);
+    const how = reason === 'deleted' ? 'deleted their account and left' : 'left';
+    const ownerId = newOwnerId ? String(newOwnerId) : null;
+    const others = (group.members || []).map(String).filter((id) => id !== String(leaver._id) && id !== ownerId);
+    const recipients = await filterByPreference(others, 'groupMembers');
+
+    const docs = recipients.map((id) => ({
+      recipient: id,
+      sender: leaver._id,
+      groupId: group._id,
+      action: 'LEFT',
+      title: `${name} left ${group.groupName}`,
+      message: `${name} ${how} ${group.groupName}${ownerId ? '. The group has a new owner.' : ''}`,
+      amount: 0,
+    }));
+    if (ownerId) {
+      docs.push({
+        recipient: ownerId,
+        sender: leaver._id,
+        groupId: group._id,
+        action: 'OWNER_CHANGED',
+        title: `You now own ${group.groupName}`,
+        message: `${name} ${how} ${group.groupName} and made you the owner.`,
+        amount: 0,
+      });
+    }
+    if (docs.length) await Notification.insertMany(docs);
+  } catch (error) {
+    console.error('Failed to send member-left notifications:', error.message);
+  }
+};
+
+module.exports = { notifyGroupMembers, notifyLendBorrow, notifyMemberLeft, fullName, filterByPreference };
