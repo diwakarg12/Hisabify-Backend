@@ -11,9 +11,16 @@ test('wrap: success keeps the body as data', () => {
 });
 
 test('wrap: errors get a code and a message', () => {
-    assert.deepEqual(wrap(404, { message: 'Route not found' }), { data: null, error: { code: 'NOT_FOUND', message: 'Route not found' } });
+    assert.deepEqual(wrap(404, { message: 'Route not found' }), {
+        data: null,
+        error: { code: 'NOT_FOUND', message: 'Route not found' },
+    });
     assert.deepEqual(wrap(401, { message: 'x' }).error.code, 'UNAUTHENTICATED');
-    assert.deepEqual(wrap(429, { message: 'slow', retryAfter: 9 }).error, { code: 'RATE_LIMITED', message: 'slow', details: { retryAfter: 9 } });
+    assert.deepEqual(wrap(429, { message: 'slow', retryAfter: 9 }).error, {
+        code: 'RATE_LIMITED',
+        message: 'slow',
+        details: { retryAfter: 9 },
+    });
     assert.deepEqual(wrap(409, { message: 'c', code: 'HAS_BALANCE' }).error, { code: 'HAS_BALANCE', message: 'c' });
     assert.deepEqual(wrap(500, null).error, { code: 'SERVER_ERROR', message: 'Something went wrong' });
     assert.deepEqual(wrap(400, 'bad').error, { code: 'BAD_REQUEST', message: 'bad' });
@@ -28,8 +35,14 @@ test('codeFor', () => {
 
 const fakeRes = () => {
     const res = { statusCode: 200, sent: [] };
-    res.json = (b) => { res.sent.push(b); return res; };
-    res.status = (c) => { res.statusCode = c; return res; };
+    res.json = (b) => {
+        res.sent.push(b);
+        return res;
+    };
+    res.status = (c) => {
+        res.statusCode = c;
+        return res;
+    };
     return res;
 };
 
@@ -44,7 +57,9 @@ test('blockCrossSite blocks cross-site writes only', () => {
     const run = (method, site) => {
         const res = fakeRes();
         let passed = false;
-        blockCrossSite({ method, get: (h) => (h === 'sec-fetch-site' ? site : undefined) }, res, () => { passed = true; });
+        blockCrossSite({ method, get: (h) => (h === 'sec-fetch-site' ? site : undefined) }, res, () => {
+            passed = true;
+        });
         return passed ? 'next' : res.statusCode;
     };
     assert.equal(run('POST', 'cross-site'), 403);

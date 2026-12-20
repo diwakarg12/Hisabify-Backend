@@ -67,7 +67,11 @@ const parseLegacy = (exp) => {
 
 // Contact key: one per account, or one per (lower-cased) name.
 const contactKeyFor = ({ userId, name }) =>
-    userId ? `u:${userId}` : `n:${String(name || '').trim().toLowerCase()}`;
+    userId
+        ? `u:${userId}`
+        : `n:${String(name || '')
+              .trim()
+              .toLowerCase()}`;
 
 // Digits only, with the country code: 10 digits → India (+91); a leading 0
 // on 11 digits is the trunk prefix. Returns null for empty input.
@@ -126,18 +130,17 @@ const viewFor = (rec, meId, users = new Map(), groups = new Map()) => {
     const other = iAmFrom ? rec.to : rec.from;
     const otherId = idStr(other?.user);
     const otherUser = otherId ? users.get(otherId) : null;
-    const name = otherId
-        ? (fullNameOf(otherUser) || other.name || 'Former member')
-        : (other?.name || 'Someone');
+    const name = otherId ? fullNameOf(otherUser) || other.name || 'Former member' : other?.name || 'Someone';
     const createdById = idStr(rec.createdBy);
-    const createdByName = createdById === me ? null : (fullNameOf(users.get(createdById)) || name);
-    const linked = rec.source?.kind === 'settlement'
-        ? {
-            groupId: idStr(rec.source.groupId),
-            groupName: groups.get(idStr(rec.source.groupId)) || 'a group',
-            expenseId: idStr(rec.source.expenseId),
-        }
-        : null;
+    const createdByName = createdById === me ? null : fullNameOf(users.get(createdById)) || name;
+    const linked =
+        rec.source?.kind === 'settlement'
+            ? {
+                  groupId: idStr(rec.source.groupId),
+                  groupName: groups.get(idStr(rec.source.groupId)) || 'a group',
+                  expenseId: idStr(rec.source.expenseId),
+              }
+            : null;
     return {
         id: idStr(rec._id),
         kind: 'record',

@@ -1,4 +1,3 @@
-
 const path = require('path');
 require('dns').setDefaultResultOrder('ipv4first');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
@@ -51,13 +50,12 @@ if (process.env.DEBUG_CLIENT_IP === '1') {
 }
 
 const allowedOrigins = process.env.CLIENT_URL
-    ? process.env.CLIENT_URL.split(',').map(url => url.trim()).filter(Boolean)
+    ? process.env.CLIENT_URL.split(',')
+          .map((url) => url.trim())
+          .filter(Boolean)
     : [];
 
-const productionOrigins = [
-    'https://hisabify-app.vercel.app',
-    'https://hisabify.vercel.app'
-];
+const productionOrigins = ['https://hisabify-app.vercel.app', 'https://hisabify.vercel.app'];
 
 // Optional pattern for this project's own Vercel preview deployments, e.g.
 // ^https://hisabify-[a-z0-9-]+-myteam\.vercel\.app$
@@ -70,7 +68,8 @@ if (process.env.CORS_PREVIEW_REGEX) {
     }
 }
 
-const localOriginRegex = /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/;
+const localOriginRegex =
+    /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/;
 
 const isAllowedOrigin = (origin) => {
     if (allowedOrigins.includes(origin) || productionOrigins.includes(origin)) return true;
@@ -97,27 +96,25 @@ app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 
 // Body parsing after CORS, so parse errors (400/413) are still readable by the browser.
-app.use(express.json({ limit: "10mb" }));
+app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
 let isConnected = false;
 
-if (process.env.NODE_ENV === "production") {
-
+if (process.env.NODE_ENV === 'production') {
     app.use(async (req, res, next) => {
         try {
             if (!isConnected) {
                 await connectDB(); // cached connection
                 isConnected = true;
-                console.log("DB Connected (once)");
+                console.log('DB Connected (once)');
             }
             next();
         } catch (error) {
-            console.error("DB connection failed", error);
-            return res.status(500).json({ message: "Database Connection Failed" });
+            console.error('DB connection failed', error);
+            return res.status(500).json({ message: 'Database Connection Failed' });
         }
     });
-
 }
 
 const apiRouter = express.Router();
@@ -160,7 +157,7 @@ app.use((err, req, res, next) => {
     return res.status(500).json({ message: 'Something went wrong, please try again' });
 });
 
-if (process.env.NODE_ENV !== "production") {
+if (process.env.NODE_ENV !== 'production') {
     const PORT = process.env.PORT || 3000;
 
     connectDB()
@@ -177,5 +174,3 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 module.exports = app;
-
-

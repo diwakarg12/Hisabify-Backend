@@ -18,11 +18,8 @@ const baseOptions = (production = isProduction) => ({
 const cookieOptions = (production = isProduction) => ({ ...baseOptions(production), maxAge: MAX_AGE_MS });
 
 // Tokens carry the user's tokenVersion so a password reset can revoke them all.
-const signToken = (user) => jwt.sign(
-    { _id: user._id, v: user.tokenVersion || 0 },
-    process.env.JWT_SECRET,
-    { expiresIn: '7d' }
-);
+const signToken = (user) =>
+    jwt.sign({ _id: user._id, v: user.tokenVersion || 0 }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
 const setAuthCookie = (res, token) => res.cookie(COOKIE_NAME, token, cookieOptions());
 

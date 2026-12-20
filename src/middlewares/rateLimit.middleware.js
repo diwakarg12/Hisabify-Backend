@@ -31,7 +31,7 @@ const rateLimit = ({ name, windowMs, max, keyFn, message }) => {
             const record = await RateLimit.findOneAndUpdate(
                 { key },
                 { $inc: { count: 1 }, $setOnInsert: { expiresAt } },
-                { upsert: true, new: true, setDefaultsOnInsert: true }
+                { upsert: true, new: true, setDefaultsOnInsert: true },
             ).lean();
 
             if (record.count > max) {
@@ -39,7 +39,7 @@ const rateLimit = ({ name, windowMs, max, keyFn, message }) => {
                 res.set('Retry-After', String(retryAfterSeconds));
                 return res.status(429).json({
                     message: message || 'Too many requests. Please try again later.',
-                    retryAfter: retryAfterSeconds
+                    retryAfter: retryAfterSeconds,
                 });
             }
         } catch (error) {
@@ -55,7 +55,10 @@ const rateLimit = ({ name, windowMs, max, keyFn, message }) => {
 // Vercel's proxy, so req.ip may be the proxy's address. Vercel's own headers
 // carry the browser's IP; they are only trusted when running on Vercel
 // (process.env.VERCEL), where Vercel sets them, never elsewhere (spoofable).
-const firstIp = (value) => String(value || '').split(',')[0].trim();
+const firstIp = (value) =>
+    String(value || '')
+        .split(',')[0]
+        .trim();
 
 const clientIp = (req, env = process.env) => {
     if (env.VERCEL) {
@@ -65,6 +68,9 @@ const clientIp = (req, env = process.env) => {
     return req.ip || req.socket?.remoteAddress || 'unknown';
 };
 
-const normalise = (value) => String(value || '').toLowerCase().trim();
+const normalise = (value) =>
+    String(value || '')
+        .toLowerCase()
+        .trim();
 
 module.exports = { rateLimit, clientIp, normalise };

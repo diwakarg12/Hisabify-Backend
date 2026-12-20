@@ -40,10 +40,7 @@ const clientMonthOf = (value, now = new Date()) => clientDayOf(value, now).slice
 // plus every row whose date isn't such a string (checked afterwards with
 // clientMonthOf). Both branches can use the list indexes.
 const monthDateQuery = (month) => ({
-    $or: [
-        { date: { $gte: month.from, $lt: month.to } },
-        { date: { $not: YMD_PREFIX_RE } },
-    ],
+    $or: [{ date: { $gte: month.from, $lt: month.to } }, { date: { $not: YMD_PREFIX_RE } }],
 });
 
 const inMonth = (row, month, now = new Date()) => clientMonthOf(row.date, now) === month.key;

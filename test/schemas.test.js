@@ -24,7 +24,15 @@ const fails = (schema, value, message, path) => {
     if (path !== undefined) assert.equal(r.error.issues[0].path.join('.'), path);
 };
 
-const signup = { firstName: 'Alice', lastName: 'Tester', email: 'a@b.co', phone: '+919876543210', gender: 'Female', dob: '1995-05-05', password: PW };
+const signup = {
+    firstName: 'Alice',
+    lastName: 'Tester',
+    email: 'a@b.co',
+    phone: '+919876543210',
+    gender: 'Female',
+    dob: '1995-05-05',
+    password: PW,
+};
 
 test('signup: a valid form passes and unknown fields are dropped', () => {
     const data = ok(auth.signupBody, { ...signup, isAdmin: true, tokenVersion: 9 });
@@ -38,9 +46,21 @@ test('signup: the first message follows the old check order', () => {
     fails(auth.signupBody, { ...signup, lastName: 'Al' }, 'Last name must be between 3 and 20 characters long');
     fails(auth.signupBody, { ...signup, email: 'nope' }, 'Please enter a valid email address (e.g. name@example.com)');
     fails(auth.signupBody, { ...signup, phone: '' }, 'Phone number is required');
-    fails(auth.signupBody, { ...signup, phone: '9876543210' }, 'Please include country code (+91) before phone number (e.g. +919876543210)');
-    fails(auth.signupBody, { ...signup, phone: '+12' }, 'Invalid phone number format. Please enter a valid mobile number with country code (e.g. +919876543210)');
-    fails(auth.signupBody, { ...signup, gender: 'robot' }, 'Invalid gender selected. Please select Male, Female, or Other');
+    fails(
+        auth.signupBody,
+        { ...signup, phone: '9876543210' },
+        'Please include country code (+91) before phone number (e.g. +919876543210)',
+    );
+    fails(
+        auth.signupBody,
+        { ...signup, phone: '+12' },
+        'Invalid phone number format. Please enter a valid mobile number with country code (e.g. +919876543210)',
+    );
+    fails(
+        auth.signupBody,
+        { ...signup, gender: 'robot' },
+        'Invalid gender selected. Please select Male, Female, or Other',
+    );
     fails(auth.signupBody, { ...signup, password: 'weak' }, auth.STRONG_PASSWORD_MESSAGE);
     fails(auth.signupBody, { ...signup, dob: 'not a date' }, 'Invalid Date of Birth. Must be a valid Date object.');
     fails(auth.signupBody, { ...signup, dob: '2999-01-01' }, 'Date of Birth cannot be in the future.');
@@ -48,7 +68,11 @@ test('signup: the first message follows the old check order', () => {
 });
 
 test('signup: objects where text is expected are refused (no "[object Object]" names)', () => {
-    fails(auth.signupBody, { ...signup, firstName: { $gt: '' } }, 'First name must be between 3 and 20 characters long');
+    fails(
+        auth.signupBody,
+        { ...signup, firstName: { $gt: '' } },
+        'First name must be between 3 and 20 characters long',
+    );
     fails(auth.signupBody, { ...signup, email: { $ne: null } });
     fails(auth.signupBody, { ...signup, phone: ['+919876543210'] }, 'Phone number is required');
 });
@@ -64,7 +88,11 @@ test('login: email or phone, then password', () => {
     ok(auth.loginBody, { email: 'a@b.co', password: 'x' });
     ok(auth.loginBody, { email: '+919876543210', password: 'x' });
     fails(auth.loginBody, { password: 'x' }, 'Email or phone number is required');
-    fails(auth.loginBody, { email: 'hello', password: 'x' }, 'Please enter a valid email address or phone number with country code (e.g. +919876543210)');
+    fails(
+        auth.loginBody,
+        { email: 'hello', password: 'x' },
+        'Please enter a valid email address or phone number with country code (e.g. +919876543210)',
+    );
     fails(auth.loginBody, { email: 'a@b.co' }, 'Password is required');
     fails(auth.loginBody, { email: { $gt: '' }, password: 'x' }, 'Email or phone number is required');
 });
@@ -76,15 +104,31 @@ test('reset code request: one valid email', () => {
 });
 
 test('profile rules keep the old messages', () => {
-    assert.equal(profile.profileRules.safeParse({ firstName: 'Al' }).error.issues[0].message, 'FirstName should be between 3 to 20 characters');
-    assert.equal(profile.profileRules.safeParse({ lastName: 'Al' }).error.issues[0].message, 'LastName should be between 3 to 20 characters');
+    assert.equal(
+        profile.profileRules.safeParse({ firstName: 'Al' }).error.issues[0].message,
+        'FirstName should be between 3 to 20 characters',
+    );
+    assert.equal(
+        profile.profileRules.safeParse({ lastName: 'Al' }).error.issues[0].message,
+        'LastName should be between 3 to 20 characters',
+    );
     ok(profile.profileRules, { lastName: '' });
     ok(profile.profileRules, { lastName: null });
     assert.equal(profile.profileRules.safeParse({ income: 'lots' }).error.issues[0].message, 'Income is not valid');
-    assert.equal(profile.profileRules.safeParse({ occupation: 'x'.repeat(51) }).error.issues[0].message, 'Occupation should be at most 50 characters');
+    assert.equal(
+        profile.profileRules.safeParse({ occupation: 'x'.repeat(51) }).error.issues[0].message,
+        'Occupation should be at most 50 characters',
+    );
     assert.equal(profile.profileRules.safeParse({ gender: 'robot' }).error.issues[0].message, 'Invalid gender');
-    assert.equal(profile.profileRules.safeParse({ profile: 'https://x.co/a.txt' }).error.issues[0].message, 'Invalid profile URL or image');
-    ok(profile.profileRules, { profile: 'https://res.cloudinary.com/x/image/upload/hisabify/avatars/a.jpg', income: 5000, gender: 'Male' });
+    assert.equal(
+        profile.profileRules.safeParse({ profile: 'https://x.co/a.txt' }).error.issues[0].message,
+        'Invalid profile URL or image',
+    );
+    ok(profile.profileRules, {
+        profile: 'https://res.cloudinary.com/x/image/upload/hisabify/avatars/a.jpg',
+        income: 5000,
+        gender: 'Male',
+    });
     ok(profile.profileRules, {});
 });
 
@@ -111,17 +155,29 @@ test('settings: same checks and messages as #12', () => {
 test('group create: same messages and order as before', () => {
     ok(group.createBody, { groupName: 'Trip', description: 'Goa', dummyMembers: ['Ravi'], categories: ['Food'] });
     fails(group.createBody, {}, 'Group name is required (max 100 characters)');
-    fails(group.createBody, { groupName: 'x'.repeat(101), description: 'd' }, 'Group name is required (max 100 characters)');
+    fails(
+        group.createBody,
+        { groupName: 'x'.repeat(101), description: 'd' },
+        'Group name is required (max 100 characters)',
+    );
     fails(group.createBody, { groupName: 'Trip' }, 'Group description must be text (max 500 characters)');
     fails(group.createBody, { groupName: 'Trip', description: '  ' }, 'Group description is required');
-    fails(group.createBody, { groupName: 'Trip', description: 'd', dummyMembers: 'Ravi' }, 'Guest member names must be non-empty text');
-    fails(group.createBody, { groupName: 'Trip', description: 'd', dummyMembers: ['Ravi', ' '] }, 'Guest member names must be non-empty text');
+    fails(
+        group.createBody,
+        { groupName: 'Trip', description: 'd', dummyMembers: 'Ravi' },
+        'Guest member names must be non-empty text',
+    );
+    fails(
+        group.createBody,
+        { groupName: 'Trip', description: 'd', dummyMembers: ['Ravi', ' '] },
+        'Guest member names must be non-empty text',
+    );
     const data = ok(group.createBody, { groupName: 'Trip', description: 'd', members: [ID], createdBy: ID });
     assert.equal(data.members, undefined);
     assert.equal(data.createdBy, undefined);
 });
 
-test('ids in URLs: 24 hex characters, with the route\'s message', () => {
+test("ids in URLs: 24 hex characters, with the route's message", () => {
     ok(group.groupParams, { groupId: ID });
     fails(group.groupParams, { groupId: 'abc' }, 'Invalid Group ID', 'groupId');
     fails(group.groupParams, { groupId: 'aaaaaaaaaaaa' }, 'Invalid Group ID'); // 12 characters: ObjectId.isValid would say yes
@@ -143,13 +199,27 @@ test('month in the query', () => {
 });
 
 test('expense add: the current client payloads pass unchanged', () => {
-    const group = { amount: 300, description: 'Dinner', category: 'foodDining', date: '2026-12-20', receiptImage: '', groupId: ID,
-        paidBy: { userId: ID }, splitwith: [{ userId: ID }, { dummyId: ID2, name: 'Ravi' }] };
+    const group = {
+        amount: 300,
+        description: 'Dinner',
+        category: 'foodDining',
+        date: '2026-12-20',
+        receiptImage: '',
+        groupId: ID,
+        paidBy: { userId: ID },
+        splitwith: [{ userId: ID }, { dummyId: ID2, name: 'Ravi' }],
+    };
     const data = ok(expense.addBody, group);
     assert.equal(data.amount, 300);
     assert.deepEqual(data.splitwith, [{ userId: ID }, { dummyId: ID2 }]);
     assert.equal(data.groupId, undefined);
-    ok(expense.addBody, { type: 'settlement', amount: '100', paidBy: { userId: ID }, settlementTo: { dummyId: ID2 }, moveToLendBorrow: true });
+    ok(expense.addBody, {
+        type: 'settlement',
+        amount: '100',
+        paidBy: { userId: ID },
+        settlementTo: { dummyId: ID2 },
+        moveToLendBorrow: true,
+    });
     ok(expense.addBody, { amount: 20, description: 'Chai', createdBy: ID, createdFor: ID }); // personal, old fields
     ok(expense.addBody, { amount: 20, description: 'x', paidBy: { user: ID } }); // old key name
     ok(expense.addBody, { amount: 20, description: 'x', paidBy: null, receiptImage: null, date: null });
@@ -157,10 +227,20 @@ test('expense add: the current client payloads pass unchanged', () => {
 
 test('expense add: wrong types are refused', () => {
     fails(expense.addBody, { amount: { $gt: 0 } }, 'amount has the wrong type', 'amount');
-    fails(expense.addBody, { amount: 1, description: 'x'.repeat(501) }, 'description can be at most 500 characters', 'description');
+    fails(
+        expense.addBody,
+        { amount: 1, description: 'x'.repeat(501) },
+        'description can be at most 500 characters',
+        'description',
+    );
     fails(expense.addBody, { amount: 1, splitwith: 'all' }, 'splitwith must be a list', 'splitwith');
     fails(expense.addBody, { amount: 1, paidBy: 'me' }, 'paidBy must be an object', 'paidBy');
-    fails(expense.addBody, { amount: 1, splitwith: [{ userId: { $ne: null } }] }, 'splitwith.0.userId must be text', 'splitwith.0.userId');
+    fails(
+        expense.addBody,
+        { amount: 1, splitwith: [{ userId: { $ne: null } }] },
+        'splitwith.0.userId must be text',
+        'splitwith.0.userId',
+    );
     fails(expense.addBody, { amount: 1, moveToLendBorrow: 'yes' }, 'moveToLendBorrow must be true or false');
 });
 
@@ -191,15 +271,35 @@ test('notification paging query', () => {
 test('contact message', () => {
     ok(misc.messageSendBody, { title: 'Hi', message: 'Hello' });
     fails(misc.messageSendBody, { title: '  ', message: 'Hello' }, 'Title is required (max 150 characters)');
-    fails(misc.messageSendBody, { title: 'Hi', message: 'x'.repeat(5001) }, 'Message is required (max 5000 characters)');
+    fails(
+        misc.messageSendBody,
+        { title: 'Hi', message: 'x'.repeat(5001) },
+        'Message is required (max 5000 characters)',
+    );
 });
 
 test('lend/borrow add', () => {
-    ok(misc.lendBorrowAddBody, { direction: 'lent', amount: 50, counterparty: { userId: ID, phone: '9876543210' }, date: '2026-12-01', note: '' });
+    ok(misc.lendBorrowAddBody, {
+        direction: 'lent',
+        amount: 50,
+        counterparty: { userId: ID, phone: '9876543210' },
+        date: '2026-12-01',
+        note: '',
+    });
     ok(misc.lendBorrowAddBody, { direction: 'borrowed', amount: '12.50', counterparty: { name: 'Ravi' } });
     fails(misc.lendBorrowAddBody, { direction: 'gave', amount: 1 }, 'Choose whether you lent or borrowed');
-    fails(misc.lendBorrowAddBody, { direction: 'lent', amount: 1, counterparty: 'Ravi' }, 'Choose who the money is with');
-    const data = ok(misc.lendBorrowAddBody, { direction: 'lent', amount: 1, counterparty: { name: 'Ravi' }, createdBy: ID, amountPaise: 1 });
+    fails(
+        misc.lendBorrowAddBody,
+        { direction: 'lent', amount: 1, counterparty: 'Ravi' },
+        'Choose who the money is with',
+    );
+    const data = ok(misc.lendBorrowAddBody, {
+        direction: 'lent',
+        amount: 1,
+        counterparty: { name: 'Ravi' },
+        createdBy: ID,
+        amountPaise: 1,
+    });
     assert.equal(data.createdBy, undefined);
     assert.equal(data.amountPaise, undefined);
 });

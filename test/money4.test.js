@@ -1,9 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Types } = require('mongoose');
-const {
-    parseRupeesToPaise, allocate, splitEqually, MoneyError, MAX_AMOUNT_PAISE,
-} = require('../src/utils/money');
+const { parseRupeesToPaise, allocate, splitEqually, MoneyError, MAX_AMOUNT_PAISE } = require('../src/utils/money');
 const { todayIST, isValidDateString, dateRangeIST, checkExpenseDate } = require('../src/utils/dates');
 const { computeNetsFromLedger, computeMonthStats } = require('../src/utils/groupBalances');
 const { resolvePayer, partyKey } = require('../src/utils/expenseParties');
@@ -21,9 +19,35 @@ test('parseRupeesToPaise accepts up to 2 decimals, numbers and strings', () => {
 });
 
 test('parseRupeesToPaise rejects bad amounts with a 400', () => {
-    for (const bad of [0, -5, '0', '0.00', 10.005, '10.005', 0.001, 1e-7, '12.', '.5', 'abc', '', null, undefined,
-        NaN, Infinity, 10000000.01, '1e3', true, {}, [], '-1']) {
-        assert.throws(() => parseRupeesToPaise(bad), (e) => e instanceof MoneyError && e.status === 400, String(bad));
+    for (const bad of [
+        0,
+        -5,
+        '0',
+        '0.00',
+        10.005,
+        '10.005',
+        0.001,
+        1e-7,
+        '12.',
+        '.5',
+        'abc',
+        '',
+        null,
+        undefined,
+        NaN,
+        Infinity,
+        10000000.01,
+        '1e3',
+        true,
+        {},
+        [],
+        '-1',
+    ]) {
+        assert.throws(
+            () => parseRupeesToPaise(bad),
+            (e) => e instanceof MoneyError && e.status === 400,
+            String(bad),
+        );
     }
 });
 
@@ -47,7 +71,10 @@ test('allocate always adds up exactly and stays within 1 paisa of the fair share
         const total = 1 + rnd(MAX_AMOUNT_PAISE);
         const weights = Array.from({ length: 1 + rnd(20) }, () => 1 + rnd(1000));
         const parts = allocate(total, weights);
-        assert.equal(parts.reduce((a, b) => a + b, 0), total);
+        assert.equal(
+            parts.reduce((a, b) => a + b, 0),
+            total,
+        );
         const W = weights.reduce((a, b) => a + b, 0);
         parts.forEach((p, j) => assert.ok(Math.abs(p - (total * weights[j]) / W) < 1));
     }
@@ -78,11 +105,17 @@ test('isValidDateString checks real calendar dates', () => {
 
 test('dateRangeIST: 1st of last month to today + 89 days', () => {
     // 1 Jan (IST) → 1 Dec .. 31 Mar
-    assert.deepEqual(dateRangeIST(new Date('2027-01-01T04:00:00Z')),
-        { min: '2026-12-01', max: '2027-03-31', today: '2027-01-01' });
+    assert.deepEqual(dateRangeIST(new Date('2027-01-01T04:00:00Z')), {
+        min: '2026-12-01',
+        max: '2027-03-31',
+        today: '2027-01-01',
+    });
     // 16 Dec → 1 Nov .. 15 Mar
-    assert.deepEqual(dateRangeIST(new Date('2026-12-16T10:00:00Z')),
-        { min: '2026-11-01', max: '2027-03-15', today: '2026-12-16' });
+    assert.deepEqual(dateRangeIST(new Date('2026-12-16T10:00:00Z')), {
+        min: '2026-11-01',
+        max: '2027-03-15',
+        today: '2026-12-16',
+    });
     // 31 Dec 23:00 IST is still 31 Dec
     assert.equal(dateRangeIST(new Date('2026-12-31T17:30:00Z')).min, '2026-11-01');
     // Leap year: 1 Mar 2028 → min 1 Feb 2028
@@ -148,8 +181,21 @@ test('exact rows are summed in whole paise; mixed with old rows', () => {
     const exactRow = (payer, total) => {
         const parts = splitEqually(total, 3);
         return {
-            exp: { amount: total / 100, amountPaise: total, paidBy: { user: payer }, type: 'expense', date: '2026-12-02' },
-            split: { splits: [a, b, c].map((u, i) => ({ user: u, dummyId: null, splittedAmount: parts[i] / 100, paise: parts[i] })) },
+            exp: {
+                amount: total / 100,
+                amountPaise: total,
+                paidBy: { user: payer },
+                type: 'expense',
+                date: '2026-12-02',
+            },
+            split: {
+                splits: [a, b, c].map((u, i) => ({
+                    user: u,
+                    dummyId: null,
+                    splittedAmount: parts[i] / 100,
+                    paise: parts[i],
+                })),
+            },
         };
     };
     const rows = [
@@ -157,8 +203,10 @@ test('exact rows are summed in whole paise; mixed with old rows', () => {
         exactRow(a, 10000),
         exactRow(a, 10000),
         // Old float row: b paid 100 split 3 ways (33.333…)
-        { exp: { amount: 100, paidBy: { user: b }, type: 'expense', date: '2026-11-02' },
-            split: { splits: [a, b, c].map((u) => ({ user: u, dummyId: null, splittedAmount: 100 / 3 })) } },
+        {
+            exp: { amount: 100, paidBy: { user: b }, type: 'expense', date: '2026-11-02' },
+            split: { splits: [a, b, c].map((u) => ({ user: u, dummyId: null, splittedAmount: 100 / 3 })) },
+        },
     ];
     const { net, netPaise } = computeNetsFromLedger({ group, rows });
     const kA = `u:${a}`;
@@ -169,10 +217,16 @@ test('exact rows are summed in whole paise; mixed with old rows', () => {
     assert.equal(netPaise.get(kC), -3 * 3333 - 3333);
     // The old ₹100 / 3 row rounds each party separately (66.667 → 6667,
     // -33.333 → -3333 twice), which leaves 1 paisa, as before #4.
-    assert.equal([...netPaise.values()].reduce((x, y) => x + y, 0), 1);
+    assert.equal(
+        [...netPaise.values()].reduce((x, y) => x + y, 0),
+        1,
+    );
     // Exact rows alone always sum to 0.
     const exactOnly = computeNetsFromLedger({ group, rows: rows.slice(0, 3) }).netPaise;
-    assert.equal([...exactOnly.values()].reduce((x, y) => x + y, 0), 0);
+    assert.equal(
+        [...exactOnly.values()].reduce((x, y) => x + y, 0),
+        0,
+    );
     assert.equal(Math.round(net.get(kA) * 100), netPaise.get(kA));
 
     const dec = computeMonthStats({ group, rows }, '2026-12');
@@ -185,10 +239,17 @@ test('exact rows are summed in whole paise; mixed with old rows', () => {
 test('a row counts as exact only when every split entry has paise', () => {
     const [a, b] = [id(), id()];
     const group = { _id: id(), members: [a, b], dummyMembers: [], createdBy: a };
-    const rows = [{
-        exp: { amount: 10, amountPaise: 1000, paidBy: { user: a }, type: 'expense', date: '2026-12-02' },
-        split: { splits: [{ user: a, splittedAmount: 5, paise: 500 }, { user: b, splittedAmount: 5 }] },
-    }];
+    const rows = [
+        {
+            exp: { amount: 10, amountPaise: 1000, paidBy: { user: a }, type: 'expense', date: '2026-12-02' },
+            split: {
+                splits: [
+                    { user: a, splittedAmount: 5, paise: 500 },
+                    { user: b, splittedAmount: 5 },
+                ],
+            },
+        },
+    ];
     const { net, netPaise } = computeNetsFromLedger({ group, rows });
     assert.equal(net.get(`u:${b}`), -5);
     assert.equal(netPaise.get(`u:${b}`), -500);

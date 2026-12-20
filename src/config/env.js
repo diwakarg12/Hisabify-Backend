@@ -6,17 +6,23 @@ const isProduction = process.env.NODE_ENV === 'production';
 const MIN_SECRET_LENGTH = 32;
 
 const envSchema = z.object({
-    JWT_SECRET: z.string().optional().superRefine((secret, ctx) => {
-        if (!secret) {
-            ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'JWT_SECRET is not set' });
-        } else if (secret.length < MIN_SECRET_LENGTH) {
-            ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: `JWT_SECRET must be at least ${MIN_SECRET_LENGTH} characters (currently ${secret.length})`,
-            });
-        }
-    }),
-    MONGO_URI: z.string().optional().refine((uri) => !!uri, 'MONGO_URI is not set'),
+    JWT_SECRET: z
+        .string()
+        .optional()
+        .superRefine((secret, ctx) => {
+            if (!secret) {
+                ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'JWT_SECRET is not set' });
+            } else if (secret.length < MIN_SECRET_LENGTH) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: `JWT_SECRET must be at least ${MIN_SECRET_LENGTH} characters (currently ${secret.length})`,
+                });
+            }
+        }),
+    MONGO_URI: z
+        .string()
+        .optional()
+        .refine((uri) => !!uri, 'MONGO_URI is not set'),
 });
 
 // The list of problems (empty when the environment is fine).

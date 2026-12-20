@@ -2,8 +2,19 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Types } = require('mongoose');
 const {
-    isLegacyLendBorrow, parseLegacy, normalizePhone, phoneCandidates, viewFor, legacyView,
-    partyFromGroupParty, settlementSides, settlementNote, contactKeyFor, cleanNote, cleanName, formatDay,
+    isLegacyLendBorrow,
+    parseLegacy,
+    normalizePhone,
+    phoneCandidates,
+    viewFor,
+    legacyView,
+    partyFromGroupParty,
+    settlementSides,
+    settlementNote,
+    contactKeyFor,
+    cleanNote,
+    cleanName,
+    formatDay,
     LendBorrowError,
 } = require('../src/utils/lendBorrow');
 
@@ -25,16 +36,36 @@ test('isLegacyLendBorrow: category or a whole-word prefix only', () => {
     // Category that merely contains the word is not lend/borrow.
     assert.equal(isLegacyLendBorrow(personal('Library', 'Borrowed books')), false);
     // Group rows never are.
-    assert.equal(isLegacyLendBorrow({ description: 'Lent to X', category: 'lentMoney', isPersonal: false, groupId: new Types.ObjectId() }), false);
+    assert.equal(
+        isLegacyLendBorrow({
+            description: 'Lent to X',
+            category: 'lentMoney',
+            isPersonal: false,
+            groupId: new Types.ObjectId(),
+        }),
+        false,
+    );
     assert.equal(isLegacyLendBorrow(null), false);
 });
 
 // ─── parseLegacy ─────────────────────────────────────────────────────────────
 test('parseLegacy reads every old format', () => {
-    assert.deepEqual(parseLegacy(personal('Rahul (for rent)', 'lentMoney')), { direction: 'lent', name: 'Rahul', note: 'for rent' });
-    assert.deepEqual(parseLegacy(personal('Uncle - school fees', 'borrowedMoney')), { direction: 'borrowed', name: 'Uncle', note: 'school fees' });
+    assert.deepEqual(parseLegacy(personal('Rahul (for rent)', 'lentMoney')), {
+        direction: 'lent',
+        name: 'Rahul',
+        note: 'for rent',
+    });
+    assert.deepEqual(parseLegacy(personal('Uncle - school fees', 'borrowedMoney')), {
+        direction: 'borrowed',
+        name: 'Uncle',
+        note: 'school fees',
+    });
     assert.deepEqual(parseLegacy(personal('Lent to Priya')), { direction: 'lent', name: 'Priya', note: '' });
-    assert.deepEqual(parseLegacy(personal('Borrowed from Amit (cab)')), { direction: 'borrowed', name: 'Amit', note: 'cab' });
+    assert.deepEqual(parseLegacy(personal('Borrowed from Amit (cab)')), {
+        direction: 'borrowed',
+        name: 'Amit',
+        note: 'cab',
+    });
     assert.deepEqual(parseLegacy(personal('', 'lentMoney')), { direction: 'lent', name: 'General Contact', note: '' });
     // Category wins over text: "Clement" contains "lent" but was borrowed.
     assert.equal(parseLegacy(personal('Clement', 'borrowedMoney')).direction, 'borrowed');
@@ -74,7 +105,10 @@ test('viewFor: one shared record reads opposite for each side', () => {
         _id: new Types.ObjectId(),
         from: { user: A, name: 'Asha K' },
         to: { user: B, name: 'Bala', phone: '919876543210' },
-        amount: 500, amountPaise: 50000, date: '2026-12-16', note: 'cab',
+        amount: 500,
+        amountPaise: 50000,
+        date: '2026-12-16',
+        note: 'cab',
         createdBy: A,
     };
     const va = viewFor(rec, A, users);
@@ -94,13 +128,28 @@ test('viewFor: one shared record reads opposite for each side', () => {
 });
 
 test('viewFor: private, former member and linked records', () => {
-    const priv = { _id: new Types.ObjectId(), from: { user: null, name: 'Ravi ' }, to: { user: A }, amount: 1, amountPaise: 100, date: '2026-12-01', createdBy: A };
+    const priv = {
+        _id: new Types.ObjectId(),
+        from: { user: null, name: 'Ravi ' },
+        to: { user: A },
+        amount: 1,
+        amountPaise: 100,
+        date: '2026-12-01',
+        createdBy: A,
+    };
     const v = viewFor(priv, A, users);
     assert.equal(v.direction, 'borrowed');
     assert.equal(v.shared, false);
     assert.equal(v.counterparty.key, 'n:ravi');
 
-    const gone = { _id: new Types.ObjectId(), from: { user: A }, to: { user: C, name: 'Old Name' }, amount: 1, amountPaise: 100, createdBy: A };
+    const gone = {
+        _id: new Types.ObjectId(),
+        from: { user: A },
+        to: { user: C, name: 'Old Name' },
+        amount: 1,
+        amountPaise: 100,
+        createdBy: A,
+    };
     const g = viewFor(gone, A, users);
     assert.equal(g.counterparty.name, 'Old Name');
     assert.equal(g.counterparty.accountDeleted, true);
@@ -114,7 +163,12 @@ test('viewFor: private, former member and linked records', () => {
 });
 
 test('legacyView: private, keyed by name, paise from rupees', () => {
-    const v = legacyView({ _id: new Types.ObjectId(), ...personal('Rahul (rent)', 'lentMoney'), amount: 45.5, date: '2026-11-03T10:00:00.000Z' });
+    const v = legacyView({
+        _id: new Types.ObjectId(),
+        ...personal('Rahul (rent)', 'lentMoney'),
+        amount: 45.5,
+        date: '2026-11-03T10:00:00.000Z',
+    });
     assert.equal(v.kind, 'legacy');
     assert.equal(v.amountPaise, 4550);
     assert.equal(v.date, '2026-11-03');
@@ -126,7 +180,10 @@ test('legacyView: private, keyed by name, paise from rupees', () => {
 test('settlementSides: receiver lent to payer; guests become names', () => {
     const guestId = new Types.ObjectId();
     const group = { dummyMembers: [{ _id: guestId, name: 'Guest Gita' }] };
-    const names = new Map([[String(A), 'Asha K'], [String(B), 'Bala']]);
+    const names = new Map([
+        [String(A), 'Asha K'],
+        [String(B), 'Bala'],
+    ]);
     const s = settlementSides({ user: A }, { user: B }, group, names);
     assert.equal(String(s.from.user), String(B));
     assert.equal(String(s.to.user), String(A));
@@ -136,7 +193,10 @@ test('settlementSides: receiver lent to payer; guests become names', () => {
     assert.equal(g.to.user, null);
     assert.equal(g.to.name, 'Guest Gita');
 
-    assert.throws(() => settlementSides({ dummyId: guestId }, { dummyId: new Types.ObjectId(), name: 'X' }, group, names), LendBorrowError);
+    assert.throws(
+        () => settlementSides({ dummyId: guestId }, { dummyId: new Types.ObjectId(), name: 'X' }, group, names),
+        LendBorrowError,
+    );
     assert.deepEqual(partyFromGroupParty({ user: A }, group, names), { user: A, name: 'Asha K', phone: null });
 });
 

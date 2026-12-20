@@ -10,8 +10,8 @@ const crypto = require('crypto');
 // app works as before (the client keeps polling).
 
 const EVENT_NAME = 'signal';
-const MAX_CHANNELS = 100;     // Pusher's limit per trigger
-const TIMEOUT_MS = 1500;      // on Vercel, work after the reply may never run
+const MAX_CHANNELS = 100; // Pusher's limit per trigger
+const TIMEOUT_MS = 1500; // on Vercel, work after the reply may never run
 
 const KEYS = ['PUSHER_APP_ID', 'PUSHER_KEY', 'PUSHER_SECRET', 'PUSHER_CLUSTER'];
 let warnedPartial = false;
@@ -24,7 +24,9 @@ const pusherConfig = (env = process.env) => {
     if (present.length < KEYS.length) {
         if (!warnedPartial) {
             warnedPartial = true;
-            console.warn(`[realtime] Live updates are off: set all of ${KEYS.join(', ')} (missing: ${KEYS.filter((k) => !env[k]).join(', ')})`);
+            console.warn(
+                `[realtime] Live updates are off: set all of ${KEYS.join(', ')} (missing: ${KEYS.filter((k) => !env[k]).join(', ')})`,
+            );
         }
         return null;
     }
@@ -54,7 +56,10 @@ const signedQuery = ({ key, secret }, method, path, body, timestamp = Math.floor
         auth_version: '1.0',
         body_md5: crypto.createHash('md5').update(body).digest('hex'),
     };
-    const query = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join('&');
+    const query = Object.keys(params)
+        .sort()
+        .map((k) => `${k}=${params[k]}`)
+        .join('&');
     return `${query}&auth_signature=${hmac(secret, `${method}\n${path}\n${query}`)}`;
 };
 
@@ -72,20 +77,26 @@ const signal = async (userIds, payload, { env = process.env, fetchImpl = globalT
     if (ids.length === 0) return;
 
     const path = `/apps/${cfg.appId}/events`;
-    await Promise.all(chunk(ids, MAX_CHANNELS).map(async (part) => {
-        const body = JSON.stringify({ name: EVENT_NAME, channels: part.map(userChannel), data: JSON.stringify(payload) });
-        try {
-            const res = await fetchImpl(`${cfg.apiBase}${path}?${signedQuery(cfg, 'POST', path, body)}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body,
-                signal: AbortSignal.timeout(TIMEOUT_MS),
+    await Promise.all(
+        chunk(ids, MAX_CHANNELS).map(async (part) => {
+            const body = JSON.stringify({
+                name: EVENT_NAME,
+                channels: part.map(userChannel),
+                data: JSON.stringify(payload),
             });
-            if (!res.ok) console.error(`[realtime] Pusher answered ${res.status}`);
-        } catch (error) {
-            console.error('[realtime] Signal failed:', error.message);
-        }
-    }));
+            try {
+                const res = await fetchImpl(`${cfg.apiBase}${path}?${signedQuery(cfg, 'POST', path, body)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body,
+                    signal: AbortSignal.timeout(TIMEOUT_MS),
+                });
+                if (!res.ok) console.error(`[realtime] Pusher answered ${res.status}`);
+            } catch (error) {
+                console.error('[realtime] Signal failed:', error.message);
+            }
+        }),
+    );
 };
 
 // Several signals at once: [[userIds, payload], ...].

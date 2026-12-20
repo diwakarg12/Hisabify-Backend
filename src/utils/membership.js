@@ -14,8 +14,7 @@ const idStr = (v) => (v ? String(v._id || v) : null);
 
 // Members other than userId, in the order they joined (members are appended
 // with $addToSet when an invitation is accepted, and the creator is first).
-const otherMembers = (group, userId) =>
-    (group.members || []).map(idStr).filter((id) => id && id !== String(userId));
+const otherMembers = (group, userId) => (group.members || []).map(idStr).filter((id) => id && id !== String(userId));
 
 // The member who would take over if the owner left without choosing.
 const longestStandingMember = (group, userId) => otherMembers(group, userId)[0] || null;
@@ -65,7 +64,7 @@ const removeMember = async (group, userId, { session = null, newOwnerId = null, 
     await Invitation.updateMany(
         { groupId: group._id, invitedBy: userId, status: 'pending' },
         { $set: { status: 'cancelled' } },
-        { session }
+        { session },
     );
 
     return { removed: true, newOwnerId: takeover, deletedGroup };

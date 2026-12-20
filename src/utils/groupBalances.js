@@ -21,8 +21,8 @@ const loadGroupLedgers = async (groups) => {
         .lean();
     const splits = expenses.length
         ? await SplitExpense.find({ expenseId: { $in: expenses.map((e) => e._id) }, isDeleted: false })
-            .select('expenseId splits.user splits.dummyId splits.name splits.splittedAmount splits.paise')
-            .lean()
+              .select('expenseId splits.user splits.dummyId splits.name splits.splittedAmount splits.paise')
+              .lean()
         : [];
     // If an expense has more than one live split doc, the last one wins
     // (same rule the balance code has always used).

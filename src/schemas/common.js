@@ -63,13 +63,17 @@ const party = z.object({ userId: ID_TEXT, user: ID_TEXT, dummyId: ID_TEXT });
 
 // ?month=YYYY-MM, optional; '' means none.
 const optMonth = (message) =>
-    z.string({ invalid_type_error: message }).refine((v) => v === '' || MONTH_RE.test(v), message).optional();
+    z
+        .string({ invalid_type_error: message })
+        .refine((v) => v === '' || MONTH_RE.test(v), message)
+        .optional();
 
 // A field checked by one test with one message, whatever was sent (also
 // missing or of the wrong type). Used where a route's old messages must stay.
-const rule = (message, test) => z.any().superRefine((value, ctx) => {
-    if (!test(value)) ctx.addIssue({ code: z.ZodIssueCode.custom, message });
-});
+const rule = (message, test) =>
+    z.any().superRefine((value, ctx) => {
+        if (!test(value)) ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+    });
 
 // An empty object: for routes that take no input in that part.
 const none = z.object({});

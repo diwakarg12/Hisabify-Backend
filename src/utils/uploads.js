@@ -76,7 +76,7 @@ const isOwnUpload = (url, kind, userId, env = process.env) => {
     if (typeof url !== 'string' || !isKind(kind) || !userId || !cloudName(env)) return false;
     const re = new RegExp(
         `^https://res\\.cloudinary\\.com/${escapeRe(cloudName(env))}/image/upload/(?:v\\d+/)?` +
-        `${escapeRe(prefixFor(kind, env))}/${escapeRe(String(userId))}/[0-9a-f]{16}\\.(?:${FORMATS.join('|')})$`
+            `${escapeRe(prefixFor(kind, env))}/${escapeRe(String(userId))}/[0-9a-f]{16}\\.(?:${FORMATS.join('|')})$`,
     );
     return re.test(url);
 };

@@ -67,7 +67,7 @@ const zeroSumGroups = (parties) => {
         const target = best[mask] - (sum[mask] === 0 ? 1 : 0);
         let pick = -1;
         for (let j = 0; j < n; j++) {
-            if ((mask & (1 << j)) && best[mask ^ (1 << j)] === target) {
+            if (mask & (1 << j) && best[mask ^ (1 << j)] === target) {
                 pick = j;
                 break;
             }

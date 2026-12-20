@@ -57,9 +57,7 @@ const allocate = (totalPaise, weights) => {
     const W = weights.reduce((a, b) => a + b, 0);
     const parts = weights.map((w) => Math.floor((totalPaise * w) / W));
     let left = totalPaise - parts.reduce((a, b) => a + b, 0);
-    const order = weights
-        .map((w, i) => ({ i, rem: (totalPaise * w) % W }))
-        .sort((a, b) => b.rem - a.rem || a.i - b.i);
+    const order = weights.map((w, i) => ({ i, rem: (totalPaise * w) % W })).sort((a, b) => b.rem - a.rem || a.i - b.i);
     for (let k = 0; left > 0; k += 1, left -= 1) parts[order[k].i] += 1;
     return parts;
 };

@@ -8,15 +8,23 @@ const { envProblems, checkEnv } = require('../src/config/env');
 
 const fakeRes = () => {
     const res = { statusCode: 200, body: undefined };
-    res.status = (code) => { res.statusCode = code; return res; };
-    res.json = (body) => { res.body = body; return res; };
+    res.status = (code) => {
+        res.statusCode = code;
+        return res;
+    };
+    res.json = (body) => {
+        res.body = body;
+        return res;
+    };
     return res;
 };
 
 const run = (mw, req) => {
     const res = fakeRes();
     let nextCalled = false;
-    mw(req, res, () => { nextCalled = true; });
+    mw(req, res, () => {
+        nextCalled = true;
+    });
     return { res, nextCalled };
 };
 
@@ -48,7 +56,10 @@ test('invalid input: 400 with code, first message and the fields', () => {
 
 test('parts are checked in the order given (the first failing part answers)', () => {
     const req = { params: { id: 'bad' }, body: { name: 'too long' } };
-    assert.equal(run(validate({ body: schemas.body, params: schemas.params }), req).res.body.message, 'name can be at most 5 characters');
+    assert.equal(
+        run(validate({ body: schemas.body, params: schemas.params }), req).res.body.message,
+        'name can be at most 5 characters',
+    );
     const req2 = { params: { id: 'bad' }, body: { name: 'too long' } };
     assert.equal(run(validate({ params: schemas.params, body: schemas.body }), req2).res.body.message, 'Invalid ID');
 });
@@ -88,12 +99,16 @@ test('firstProblem: null when fine, else the first message', () => {
 
 test('env: same rules as before #14', () => {
     assert.deepEqual(envProblems({}), ['JWT_SECRET is not set', 'MONGO_URI is not set']);
-    assert.deepEqual(envProblems({ JWT_SECRET: 'short', MONGO_URI: 'mongodb://x' }), ['JWT_SECRET must be at least 32 characters (currently 5)']);
+    assert.deepEqual(envProblems({ JWT_SECRET: 'short', MONGO_URI: 'mongodb://x' }), [
+        'JWT_SECRET must be at least 32 characters (currently 5)',
+    ]);
     assert.deepEqual(envProblems({ JWT_SECRET: 'x'.repeat(32), MONGO_URI: 'mongodb://x' }), []);
     assert.throws(() => checkEnv({}, true), /JWT_SECRET is not set/);
     const warn = console.warn;
     let warned = '';
-    console.warn = (m) => { warned = m; };
+    console.warn = (m) => {
+        warned = m;
+    };
     try {
         assert.doesNotThrow(() => checkEnv({}, false));
     } finally {

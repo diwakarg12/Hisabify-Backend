@@ -10,9 +10,7 @@ const Group = require('../models/group.model');
 const { assertGroupMember } = require('../utils/groupAccess');
 const { parseMonth, clientDayOf } = require('../utils/expenseMonth');
 const { toPaise } = require('../utils/money');
-const {
-    resolvePayer, resolveType, resolveSettlementTo, presentParty, loadUsers,
-} = require('../utils/expenseParties');
+const { resolvePayer, resolveType, resolveSettlementTo, presentParty, loadUsers } = require('../utils/expenseParties');
 const { isLegacyLendBorrow, parseLegacy, viewFor } = require('../utils/lendBorrow');
 
 // Export (#12): read-only rows for a period, turned into CSV or a printable
@@ -26,7 +24,7 @@ const exportLimiter = rateLimit({
     windowMs: 10 * 60 * 1000,
     max: 10,
     keyFn: (req) => (req.user ? String(req.user._id) : null),
-    message: "Too many exports. Please wait a few minutes and try again.",
+    message: 'Too many exports. Please wait a few minutes and try again.',
 });
 
 class ExportError extends Error {
@@ -38,7 +36,8 @@ class ExportError extends Error {
 
 const idStr = (v) => (v ? String(v._id || v) : null);
 const paiseOf = (doc) => (Number.isSafeInteger(doc.amountPaise) ? doc.amountPaise : toPaise(Number(doc.amount) || 0));
-const monthsBetween = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7)) + 1;
+const monthsBetween = (a, b) =>
+    (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7)) + 1;
 
 // { from, to } (inclusive "YYYY-MM"), or ExportError.
 const readRange = (query) => {
@@ -55,10 +54,7 @@ const readRange = (query) => {
 // Rows whose date string is in range, plus rows with an unusual date (checked
 // afterwards with the same rule the lists use).
 const dateQuery = (range) => ({
-    $or: [
-        { date: { $gte: range.from, $lt: range.toNext } },
-        { date: { $not: /^\d{4}-\d{2}-\d{2}/ } },
-    ],
+    $or: [{ date: { $gte: range.from, $lt: range.toNext } }, { date: { $not: /^\d{4}-\d{2}-\d{2}/ } }],
 });
 const inRange = (date, range) => {
     const day = clientDayOf(date);
@@ -66,21 +62,53 @@ const inRange = (date, range) => {
 };
 
 const blank = {
-    date: '', kind: '', group: '', description: '', category: '', amountPaise: 0,
-    paidBy: '', paidTo: '', direction: '', counterparty: '', yourSharePaise: null, note: '',
+    date: '',
+    kind: '',
+    group: '',
+    description: '',
+    category: '',
+    amountPaise: 0,
+    paidBy: '',
+    paidTo: '',
+    direction: '',
+    counterparty: '',
+    yourSharePaise: null,
+    note: '',
 };
 
 const personalRows = async (me, range) => {
     const rows = await Expense.find({ createdBy: me, isPersonal: true, isDeleted: false, ...dateQuery(range) }).lean();
-    return rows.filter((e) => inRange(e.date, range)).map((e) => {
-        const date = clientDayOf(e.date);
-        if (isLegacyLendBorrow(e)) {
-            const { direction, name, note } = parseLegacy(e);
-            return { ...blank, date, kind: 'lendBorrow', description: e.description || '', amountPaise: paiseOf(e), direction, counterparty: name || '', note: note || '', createdAt: e.createdAt };
-        }
-        const amountPaise = paiseOf(e);
-        return { ...blank, date, kind: 'expense', description: e.description || '', category: e.category || '', amountPaise, paidBy: 'You', yourSharePaise: amountPaise, createdAt: e.createdAt };
-    });
+    return rows
+        .filter((e) => inRange(e.date, range))
+        .map((e) => {
+            const date = clientDayOf(e.date);
+            if (isLegacyLendBorrow(e)) {
+                const { direction, name, note } = parseLegacy(e);
+                return {
+                    ...blank,
+                    date,
+                    kind: 'lendBorrow',
+                    description: e.description || '',
+                    amountPaise: paiseOf(e),
+                    direction,
+                    counterparty: name || '',
+                    note: note || '',
+                    createdAt: e.createdAt,
+                };
+            }
+            const amountPaise = paiseOf(e);
+            return {
+                ...blank,
+                date,
+                kind: 'expense',
+                description: e.description || '',
+                category: e.category || '',
+                amountPaise,
+                paidBy: 'You',
+                yourSharePaise: amountPaise,
+                createdAt: e.createdAt,
+            };
+        });
 };
 
 const lendBorrowRows = async (me, range) => {
@@ -98,34 +126,44 @@ const lendBorrowRows = async (me, range) => {
     }
     const [users, groups] = await Promise.all([
         loadUsers([...userIds]),
-        groupIds.size ? Group.find({ _id: { $in: [...groupIds] } }).select('groupName').lean() : [],
+        groupIds.size
+            ? Group.find({ _id: { $in: [...groupIds] } })
+                  .select('groupName')
+                  .lean()
+            : [],
     ]);
     const groupNames = new Map(groups.map((g) => [String(g._id), g.groupName]));
-    return kept.map((r) => ({ r, v: viewFor(r, me, users, groupNames) })).filter(({ v }) => v).map(({ r, v }) => {
-        return {
-            ...blank,
-            date: clientDayOf(r.date),
-            kind: 'lendBorrow',
-            group: v.linked?.groupName || '',
-            description: v.direction === 'lent' ? `Lent to ${v.counterparty.name}` : `Borrowed from ${v.counterparty.name}`,
-            amountPaise: v.amountPaise,
-            direction: v.direction,
-            counterparty: v.counterparty.name,
-            note: v.note || '',
-            createdAt: r.createdAt,
-        };
-    });
+    return kept
+        .map((r) => ({ r, v: viewFor(r, me, users, groupNames) }))
+        .filter(({ v }) => v)
+        .map(({ r, v }) => {
+            return {
+                ...blank,
+                date: clientDayOf(r.date),
+                kind: 'lendBorrow',
+                group: v.linked?.groupName || '',
+                description:
+                    v.direction === 'lent' ? `Lent to ${v.counterparty.name}` : `Borrowed from ${v.counterparty.name}`,
+                amountPaise: v.amountPaise,
+                direction: v.direction,
+                counterparty: v.counterparty.name,
+                note: v.note || '',
+                createdAt: r.createdAt,
+            };
+        });
 };
 
 const groupRows = async (me, groups, range) => {
     if (!groups.length) return [];
     const byId = new Map(groups.map((g) => [String(g._id), g]));
-    const expenses = (await Expense.find({
-        groupId: { $in: groups.map((g) => g._id) },
-        isPersonal: false,
-        isDeleted: false,
-        ...dateQuery(range),
-    }).lean()).filter((e) => inRange(e.date, range));
+    const expenses = (
+        await Expense.find({
+            groupId: { $in: groups.map((g) => g._id) },
+            isPersonal: false,
+            isDeleted: false,
+            ...dateQuery(range),
+        }).lean()
+    ).filter((e) => inRange(e.date, range));
     const splits = expenses.length
         ? await SplitExpense.find({ expenseId: { $in: expenses.map((e) => e._id) }, isDeleted: false }).lean()
         : [];
@@ -135,10 +173,20 @@ const groupRows = async (me, groups, range) => {
         const group = byId.get(String(e.groupId));
         const split = splitByExpense.get(String(e._id)) || null;
         const type = resolveType(e, split);
-        return { e, group, split, type, payer: resolvePayer(e, group), to: type === 'settlement' ? resolveSettlementTo(e, split) : null };
+        return {
+            e,
+            group,
+            split,
+            type,
+            payer: resolvePayer(e, group),
+            to: type === 'settlement' ? resolveSettlementTo(e, split) : null,
+        };
     });
     const ids = [];
-    resolved.forEach(({ payer, to }) => { if (payer?.user) ids.push(idStr(payer.user)); if (to?.user) ids.push(idStr(to.user)); });
+    resolved.forEach(({ payer, to }) => {
+        if (payer?.user) ids.push(idStr(payer.user));
+        if (to?.user) ids.push(idStr(to.user));
+    });
     const users = await loadUsers(ids);
     const nameOf = (party, group) => {
         if (!party) return '';
@@ -148,14 +196,18 @@ const groupRows = async (me, groups, range) => {
 
     return resolved.map(({ e, group, split, type, payer, to }) => {
         const mine = (split?.splits || []).find((s) => idStr(s.user) === String(me));
-        const share = mine ? (Number.isSafeInteger(mine.paise) ? mine.paise : toPaise(Number(mine.splittedAmount) || 0)) : 0;
+        const share = mine
+            ? Number.isSafeInteger(mine.paise)
+                ? mine.paise
+                : toPaise(Number(mine.splittedAmount) || 0)
+            : 0;
         return {
             ...blank,
             date: clientDayOf(e.date),
             kind: type,
             group: group?.groupName || '',
             description: e.description || '',
-            category: type === 'settlement' ? 'settlement' : (e.category || ''),
+            category: type === 'settlement' ? 'settlement' : e.category || '',
             amountPaise: paiseOf(e),
             paidBy: nameOf(payer, group),
             paidTo: type === 'settlement' ? nameOf(to, group) : '',
@@ -177,14 +229,14 @@ exportRouter.get('/', userAuth, exportLimiter, validate({ query: schema.exportQu
         let title;
         if (scope === 'personal') {
             title = 'Personal';
-            rows = [...await personalRows(me, range), ...await lendBorrowRows(me, range)];
+            rows = [...(await personalRows(me, range)), ...(await lendBorrowRows(me, range))];
         } else if (scope === 'all') {
             title = 'Everything';
             const groups = await Group.find({ members: me, isDeleted: false }).lean();
             rows = [
-                ...await personalRows(me, range),
-                ...await lendBorrowRows(me, range),
-                ...await groupRows(me, groups, range),
+                ...(await personalRows(me, range)),
+                ...(await lendBorrowRows(me, range)),
+                ...(await groupRows(me, groups, range)),
             ];
         } else if (scope.startsWith('group:')) {
             const access = await assertGroupMember(scope.slice(6), me);

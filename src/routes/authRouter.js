@@ -5,7 +5,13 @@ const jwt = require('jsonwebtoken');
 const validator = require('validator');
 const sendResetOtp = require('../utils/sendResetOtp');
 const { validate } = require('../middlewares/validate.middleware');
-const { signupBody, loginBody, validEmailBody, verifyResetOtpBody, STRONG_PASSWORD_MESSAGE } = require('../schemas/auth');
+const {
+    signupBody,
+    loginBody,
+    validEmailBody,
+    verifyResetOtpBody,
+    STRONG_PASSWORD_MESSAGE,
+} = require('../schemas/auth');
 const logEvent = require('../utils/logger');
 const { signToken, setAuthCookie, clearAuthCookie } = require('../utils/authCookie');
 const { rateLimit, clientIp, normalise } = require('../middlewares/rateLimit.middleware');
@@ -13,7 +19,7 @@ const userAuth = require('../middlewares/userAuth.middleware');
 const authRouter = express.Router();
 
 const { OTP_TTL_MS, MAX_OTP_ATTEMPTS, newOtp, hashOtp, safeEqualHex } = require('../utils/otp');
-const GENERIC_OTP_MESSAGE = "If an account exists for this email, an OTP has been sent to it";
+const GENERIC_OTP_MESSAGE = 'If an account exists for this email, an OTP has been sent to it';
 
 const MINUTE = 60 * 1000;
 
@@ -24,7 +30,7 @@ const loginPairLimiter = rateLimit({
     windowMs: 15 * MINUTE,
     max: 10,
     keyFn: (req) => `${clientIp(req)}:${normalise(req.body?.email)}`,
-    message: "Too many login attempts. Please wait a few minutes and try again.",
+    message: 'Too many login attempts. Please wait a few minutes and try again.',
 });
 
 const loginIpLimiter = rateLimit({
@@ -32,7 +38,7 @@ const loginIpLimiter = rateLimit({
     windowMs: 15 * MINUTE,
     max: 50,
     keyFn: clientIp,
-    message: "Too many login attempts from your network. Please try again later.",
+    message: 'Too many login attempts from your network. Please try again later.',
 });
 
 const loginAccountLimiter = rateLimit({
@@ -40,7 +46,7 @@ const loginAccountLimiter = rateLimit({
     windowMs: 60 * MINUTE,
     max: 30,
     keyFn: (req) => normalise(req.body?.email) || null,
-    message: "Too many login attempts for this account. Please try again later or reset your password.",
+    message: 'Too many login attempts for this account. Please try again later or reset your password.',
 });
 
 // Signup is limited only after validation passes (see the route), so typos
@@ -50,7 +56,7 @@ const signupLimiter = rateLimit({
     windowMs: 60 * MINUTE,
     max: 10,
     keyFn: clientIp,
-    message: "Too many signup attempts. Please try again later.",
+    message: 'Too many signup attempts. Please try again later.',
 });
 
 const sendOtpEmailLimiter = rateLimit({
@@ -58,7 +64,7 @@ const sendOtpEmailLimiter = rateLimit({
     windowMs: MINUTE,
     max: 1,
     keyFn: (req) => normalise(req.body?.email) || null,
-    message: "Please wait a minute before requesting another OTP.",
+    message: 'Please wait a minute before requesting another OTP.',
 });
 
 const sendOtpIpLimiter = rateLimit({
@@ -66,7 +72,7 @@ const sendOtpIpLimiter = rateLimit({
     windowMs: 60 * MINUTE,
     max: 20,
     keyFn: clientIp,
-    message: "Too many OTP requests. Please try again later.",
+    message: 'Too many OTP requests. Please try again later.',
 });
 
 // The per-OTP attempt cap (atomic, below) is the real brute-force defence;
@@ -76,7 +82,7 @@ const verifyOtpLimiter = rateLimit({
     windowMs: 15 * MINUTE,
     max: 30,
     keyFn: clientIp,
-    message: "Too many attempts. Please wait a few minutes and try again.",
+    message: 'Too many attempts. Please wait a few minutes and try again.',
 });
 
 // Validation runs before limiters keyed on body input, so oversized or junk
@@ -85,7 +91,6 @@ const verifyOtpLimiter = rateLimit({
 // Compared against when the account doesn't exist, so the response time of
 // login doesn't reveal which emails/phones are registered.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', 10);
-
 
 // OTP hashing and comparison live in utils/otp.js (shared with the email change, #12).
 
@@ -97,13 +102,10 @@ authRouter.post('/signup', validate({ body: signupBody }), signupLimiter, async 
         const phoneStr = String(phone).trim();
 
         const existingUser = await User.findOne({
-            $or: [
-                { email: normalizedEmail },
-                { phone: phoneStr }
-            ]
+            $or: [{ email: normalizedEmail }, { phone: phoneStr }],
         });
         if (existingUser) {
-            return res.status(400).json({ message: "An account with this Email or Phone number already exists" });
+            return res.status(400).json({ message: 'An account with this Email or Phone number already exists' });
         }
 
         const passwordHash = await bcrypt.hash(String(password), 10);
@@ -115,7 +117,7 @@ authRouter.post('/signup', validate({ body: signupBody }), signupLimiter, async 
             gender: String(gender).toLowerCase(),
             phone: phoneStr,
             email: normalizedEmail,
-            password: passwordHash
+            password: passwordHash,
         });
 
         const token = signToken(user);
@@ -123,98 +125,110 @@ authRouter.post('/signup', validate({ body: signupBody }), signupLimiter, async 
 
         await logEvent({
             action: 'USER_SIGNUP',
-            description: "User signed up successfully",
+            description: 'User signed up successfully',
             performedBy: user._id,
             meta: {
-                Name: user.firstName + " " + user.lastName,
-                email: user.email
+                Name: user.firstName + ' ' + user.lastName,
+                email: user.email,
             },
         });
 
-        res.status(200).json({ message: "User Created successfully", user: user, token: token });
+        res.status(200).json({ message: 'User Created successfully', user: user, token: token });
     } catch (error) {
-        console.error("Signup failed:", error.message);
-        res.status(500).json({ message: "Signup failed. Please try again." });
+        console.error('Signup failed:', error.message);
+        res.status(500).json({ message: 'Signup failed. Please try again.' });
     }
 });
 
-authRouter.post('/login', validate({ body: loginBody }), loginIpLimiter, loginAccountLimiter, loginPairLimiter, async (req, res) => {
-    try {
-        const { email, password } = req.body;
-        const rawInput = String(email).trim();
-        const normalizedInput = rawInput.toLowerCase();
-        const user = await User.findOne({
-            $or: [
-                { email: normalizedInput },
-                { phone: rawInput }
-            ]
-        }).select('+password');
+authRouter.post(
+    '/login',
+    validate({ body: loginBody }),
+    loginIpLimiter,
+    loginAccountLimiter,
+    loginPairLimiter,
+    async (req, res) => {
+        try {
+            const { email, password } = req.body;
+            const rawInput = String(email).trim();
+            const normalizedInput = rawInput.toLowerCase();
+            const user = await User.findOne({
+                $or: [{ email: normalizedInput }, { phone: rawInput }],
+            }).select('+password');
 
-        const invalid = () => res.status(400).json({ message: "Invalid credentials. Please check your email/phone and password." });
-        const pass = await bcrypt.compare(String(password), user?.password || DUMMY_PASSWORD_HASH);
-        if (!user || !user.password || !pass) {
-            return invalid();
+            const invalid = () =>
+                res.status(400).json({ message: 'Invalid credentials. Please check your email/phone and password.' });
+            const pass = await bcrypt.compare(String(password), user?.password || DUMMY_PASSWORD_HASH);
+            if (!user || !user.password || !pass) {
+                return invalid();
+            }
+
+            const token = signToken(user);
+            setAuthCookie(res, token);
+
+            await logEvent({
+                action: 'USER_LOGIN',
+                description: 'User Logged in successfully',
+                performedBy: user._id,
+                meta: {
+                    Name: user.firstName + ' ' + user.lastName,
+                    email: user.email,
+                },
+            });
+
+            res.status(200).json({ message: 'Login Successful', user: user, token: token });
+        } catch (error) {
+            console.error('Login failed:', error.message);
+            res.status(500).json({ message: 'Login failed. Please try again.' });
         }
+    },
+);
 
-        const token = signToken(user);
-        setAuthCookie(res, token);
+authRouter.post(
+    '/send-reset-otp',
+    validate({ body: validEmailBody }),
+    sendOtpIpLimiter,
+    sendOtpEmailLimiter,
+    async (req, res) => {
+        try {
+            const normalizedEmail = String(req.body?.email || '')
+                .toLowerCase()
+                .trim();
 
-        await logEvent({
-            action: 'USER_LOGIN',
-            description: "User Logged in successfully",
-            performedBy: user._id,
-            meta: {
-                Name: user.firstName + " " + user.lastName,
-                email: user.email
-            },
-        });
+            if (!normalizedEmail || !validator.isEmail(normalizedEmail)) {
+                return res.status(400).json({ message: 'Please enter a valid email address' });
+            }
 
-        res.status(200).json({ message: "Login Successful", user: user, token: token });
-    } catch (error) {
-        console.error("Login failed:", error.message);
-        res.status(500).json({ message: "Login failed. Please try again." });
-    }
-});
+            const user = await User.findOne({ email: normalizedEmail });
 
-authRouter.post('/send-reset-otp', validate({ body: validEmailBody }), sendOtpIpLimiter, sendOtpEmailLimiter, async (req, res) => {
-    try {
-        const normalizedEmail = String(req.body?.email || '').toLowerCase().trim();
+            // Same response whether or not the account exists, so this endpoint
+            // cannot be used to discover which emails are registered.
+            if (!user) {
+                return res.status(200).json({ message: GENERIC_OTP_MESSAGE });
+            }
 
-        if (!normalizedEmail || !validator.isEmail(normalizedEmail)) {
-            return res.status(400).json({ message: "Please enter a valid email address" });
+            const otp = newOtp();
+
+            user.resetOtp = hashOtp(otp, user._id);
+            user.resetOtpExpiry = new Date(Date.now() + OTP_TTL_MS);
+            user.resetOtpAttempts = 0;
+            await user.save();
+
+            await sendResetOtp(user.email, otp);
+
+            res.status(200).json({ message: GENERIC_OTP_MESSAGE });
+        } catch (error) {
+            console.error('Send reset OTP failed:', error.message);
+            res.status(500).json({ message: 'Failed to send reset OTP. Please try again later.' });
         }
-
-        const user = await User.findOne({ email: normalizedEmail });
-
-        // Same response whether or not the account exists, so this endpoint
-        // cannot be used to discover which emails are registered.
-        if (!user) {
-            return res.status(200).json({ message: GENERIC_OTP_MESSAGE });
-        }
-
-        const otp = newOtp();
-
-        user.resetOtp = hashOtp(otp, user._id);
-        user.resetOtpExpiry = new Date(Date.now() + OTP_TTL_MS);
-        user.resetOtpAttempts = 0;
-        await user.save();
-
-        await sendResetOtp(user.email, otp);
-
-        res.status(200).json({ message: GENERIC_OTP_MESSAGE });
-
-    } catch (error) {
-        console.error("Send reset OTP failed:", error.message);
-        res.status(500).json({ message: "Failed to send reset OTP. Please try again later." });
-    }
-});
+    },
+);
 
 authRouter.post('/verify-reset-otp', verifyOtpLimiter, validate({ body: verifyResetOtpBody }), async (req, res) => {
     try {
         const { email, otp, newPassword } = req.body || {};
 
         if (!email || !otp || !newPassword) {
-            return res.status(400).json({ message: "All fields are required" });
+            return res.status(400).json({ message: 'All fields are required' });
         }
 
         if (!validator.isStrongPassword(String(newPassword))) {
@@ -222,7 +236,7 @@ authRouter.post('/verify-reset-otp', verifyOtpLimiter, validate({ body: verifyRe
         }
 
         const normalizedEmail = String(email).toLowerCase().trim();
-        const invalidOtp = () => res.status(400).json({ message: "Invalid or expired OTP" });
+        const invalidOtp = () => res.status(400).json({ message: 'Invalid or expired OTP' });
 
         // Atomically count this attempt *before* comparing. Concurrent guesses
         // each consume one of the MAX_OTP_ATTEMPTS slots, so parallel requests
@@ -232,10 +246,10 @@ authRouter.post('/verify-reset-otp', verifyOtpLimiter, validate({ body: verifyRe
                 email: normalizedEmail,
                 resetOtp: { $ne: null },
                 resetOtpExpiry: { $gt: new Date() },
-                resetOtpAttempts: { $lt: MAX_OTP_ATTEMPTS }
+                resetOtpAttempts: { $lt: MAX_OTP_ATTEMPTS },
             },
             { $inc: { resetOtpAttempts: 1 } },
-            { new: true }
+            { new: true },
         ).select('+resetOtp +resetOtpExpiry +resetOtpAttempts');
 
         if (!user) {
@@ -248,9 +262,9 @@ authRouter.post('/verify-reset-otp', verifyOtpLimiter, validate({ body: verifyRe
                 // Last allowed attempt failed: burn this OTP.
                 await User.updateOne(
                     { _id: user._id, resetOtp: storedHash },
-                    { $set: { resetOtp: null, resetOtpExpiry: null, resetOtpAttempts: 0 } }
+                    { $set: { resetOtp: null, resetOtpExpiry: null, resetOtpAttempts: 0 } },
                 );
-                return res.status(400).json({ message: "Too many incorrect attempts. Please request a new OTP." });
+                return res.status(400).json({ message: 'Too many incorrect attempts. Please request a new OTP.' });
             }
             return invalidOtp();
         }
@@ -262,8 +276,8 @@ authRouter.post('/verify-reset-otp', verifyOtpLimiter, validate({ body: verifyRe
             {
                 $set: { password: passwordHash, resetOtp: null, resetOtpExpiry: null, resetOtpAttempts: 0 },
                 // Log out every existing session for this account.
-                $inc: { tokenVersion: 1 }
-            }
+                $inc: { tokenVersion: 1 },
+            },
         );
         if (result.modifiedCount !== 1) {
             return invalidOtp();
@@ -271,16 +285,15 @@ authRouter.post('/verify-reset-otp', verifyOtpLimiter, validate({ body: verifyRe
 
         await logEvent({
             action: 'PASSWORD_RESET',
-            description: "Password reset using OTP",
+            description: 'Password reset using OTP',
             performedBy: user._id,
             meta: { email: user.email },
         });
 
-        res.status(200).json({ message: "Password reset successful" });
-
+        res.status(200).json({ message: 'Password reset successful' });
     } catch (error) {
-        console.error("Verify reset OTP failed:", error.message);
-        res.status(500).json({ message: "Failed to reset password. Please try again." });
+        console.error('Verify reset OTP failed:', error.message);
+        res.status(500).json({ message: 'Failed to reset password. Please try again.' });
     }
 });
 
@@ -297,7 +310,7 @@ authRouter.post('/logout', async (req, res) => {
             if (decoded?._id) {
                 await logEvent({
                     action: 'USER_LOGGED_OUT',
-                    description: "User Logged Out successfully",
+                    description: 'User Logged Out successfully',
                     performedBy: decoded._id,
                     meta: {},
                 });
@@ -307,7 +320,7 @@ authRouter.post('/logout', async (req, res) => {
         // Expired/invalid token: nothing to log, logout still succeeds.
     }
 
-    res.status(200).json({ message: "User Logged Out Successfully", user: null });
+    res.status(200).json({ message: 'User Logged Out Successfully', user: null });
 });
 
 authRouter.get('/check', userAuth, (req, res) => {
@@ -320,6 +333,5 @@ authRouter.get('/check', userAuth, (req, res) => {
     }
     res.status(200).json({ authenticated: true, user: req.user });
 });
-
 
 module.exports = authRouter;

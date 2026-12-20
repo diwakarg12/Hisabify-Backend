@@ -18,8 +18,7 @@ const idStr = (v) => (v ? String(v._id || v) : null);
 const isGuestOf = (group, dummyId) =>
     !!dummyId && (group?.dummyMembers || []).some((d) => String(d._id) === String(dummyId));
 
-const guestOf = (group, dummyId) =>
-    (group?.dummyMembers || []).find((d) => String(d._id) === String(dummyId)) || null;
+const guestOf = (group, dummyId) => (group?.dummyMembers || []).find((d) => String(d._id) === String(dummyId)) || null;
 
 // Validates a client-supplied party ({ userId } or { dummyId }) against the
 // group's CURRENT members/guests and returns the shape stored in the DB.
@@ -124,7 +123,9 @@ const presentParty = (party, group, usersById) => {
 const loadUsers = async (ids) => {
     const unique = [...new Set(ids.filter((id) => id && mongoose.Types.ObjectId.isValid(id)))];
     if (unique.length === 0) return new Map();
-    const users = await User.find({ _id: { $in: unique } }).select('firstName lastName email profile').lean();
+    const users = await User.find({ _id: { $in: unique } })
+        .select('firstName lastName email profile')
+        .lean();
     return new Map(users.map((u) => [String(u._id), u]));
 };
 
@@ -168,7 +169,8 @@ const canModifyExpense = (expense, group, userId) => {
     const payer = resolvePayer(expense, group);
     const payerUser = idStr(payer.user);
 
-    if (me === recorder || (payerUser && me === payerUser)) return { allowed: true, role: me === recorder ? 'recorder' : 'payer' };
+    if (me === recorder || (payerUser && me === payerUser))
+        return { allowed: true, role: me === recorder ? 'recorder' : 'payer' };
 
     const recorderActive = recorder && isGroupMember(group, recorder);
     const payerActive = payerUser && isGroupMember(group, payerUser);

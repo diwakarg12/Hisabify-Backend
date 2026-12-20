@@ -9,7 +9,7 @@ if (!cached) {
 const connectDB = async () => {
     const MONGO_URI = process.env.MONGO_URI;
     if (!MONGO_URI) {
-        throw new Error("⚠️ Please define MONGO_URI in environment variables");
+        throw new Error('⚠️ Please define MONGO_URI in environment variables');
     }
 
     // Reuse existing connection if active
@@ -23,10 +23,10 @@ const connectDB = async () => {
                 bufferCommands: false,
             })
             .then((mongooseInstance) => {
-                console.log("MongoDB connected successfully");
+                console.log('MongoDB connected successfully');
                 return mongooseInstance;
             })
-            .catch(err => {
+            .catch((err) => {
                 cached.promise = null; // Reset promise on error so retry works
                 throw err;
             });
@@ -37,4 +37,3 @@ const connectDB = async () => {
 };
 
 module.exports = connectDB;
-

@@ -2,12 +2,7 @@ const { presentParty, guestOf, isGuestOf } = require('./expenseParties');
 const { isGroupMember } = require('./groupAccess');
 const { toPaise, fromPaise } = require('./money');
 const { simplifyDebts } = require('./simplifyDebts');
-const {
-    loadGroupLedgers,
-    computeNetsFromLedger,
-    computeMonthStats,
-    nameHintsFromLedger,
-} = require('./groupBalances');
+const { loadGroupLedgers, computeNetsFromLedger, computeMonthStats, nameHintsFromLedger } = require('./groupBalances');
 const { loadUsers } = require('./expenseParties');
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -20,7 +15,15 @@ const partyFromKey = (key) =>
 // One group's balances, ready for the client.
 // nets: Map<key, rupees> from computeNetsFromLedger; netsPaise (optional) the
 // same in whole paise, used when given. monthStats is optional.
-const buildGroupBalanceView = ({ group, nets, netsPaise = null, usersById, meKey, monthStats = null, nameHints = new Map() }) => {
+const buildGroupBalanceView = ({
+    group,
+    nets,
+    netsPaise = null,
+    usersById,
+    meKey,
+    monthStats = null,
+    nameHints = new Map(),
+}) => {
     const paiseOf = (key) => (netsPaise ? netsPaise.get(key) || 0 : toPaise(nets.get(key) || 0));
     const keys = new Set();
     (group.members || []).forEach((m) => keys.add(`u:${String(m?._id || m)}`));
@@ -59,12 +62,14 @@ const buildGroupBalanceView = ({ group, nets, netsPaise = null, usersById, meKey
     });
 
     // Current people first; within them, open balances before settled ones.
-    parties.sort((a, b) =>
-        (a.isFormer - b.isFormer)
-        || ((a.netPaise === 0) - (b.netPaise === 0))
-        || Math.abs(b.netPaise) - Math.abs(a.netPaise)
-        || a.name.localeCompare(b.name)
-        || (a.key < b.key ? -1 : 1));
+    parties.sort(
+        (a, b) =>
+            a.isFormer - b.isFormer ||
+            (a.netPaise === 0) - (b.netPaise === 0) ||
+            Math.abs(b.netPaise) - Math.abs(a.netPaise) ||
+            a.name.localeCompare(b.name) ||
+            (a.key < b.key ? -1 : 1),
+    );
 
     // Only people who can still record a settlement get suggestions. Balances
     // of former members, deleted accounts and removed guests are listed apart.
@@ -74,7 +79,13 @@ const buildGroupBalanceView = ({ group, nets, netsPaise = null, usersById, meKey
     const simplified = transfers.map((t) => ({ from: t.from, to: t.to, amount: fromPaise(t.paise) }));
     const unsettleable = parties
         .filter((p) => !p.settleable && p.netPaise !== 0)
-        .map((p) => ({ key: p.key, name: p.name, net: p.net, isGuest: p.isGuest, isDeletedAccount: p.isDeletedAccount }));
+        .map((p) => ({
+            key: p.key,
+            name: p.name,
+            net: p.net,
+            isGuest: p.isGuest,
+            isDeletedAccount: p.isDeletedAccount,
+        }));
 
     const myNetPaise = paiseOf(meKey);
     const view = {

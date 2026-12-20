@@ -14,10 +14,10 @@ const logEvent = async (data) => {
             performedBy,
             targetUser,
             group,
-            expense
+            expense,
         });
     } catch (error) {
-        console.error("Log Event Failed:", error.message);
+        console.error('Log Event Failed:', error.message);
     }
 };
 

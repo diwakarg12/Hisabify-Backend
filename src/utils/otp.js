@@ -9,10 +9,8 @@ const MAX_OTP_ATTEMPTS = 5;
 
 const newOtp = () => crypto.randomInt(100000, 1000000).toString();
 
-const hashOtp = (otp, userId) => crypto
-    .createHmac('sha256', `${process.env.JWT_SECRET}:${userId}`)
-    .update(String(otp).trim())
-    .digest('hex');
+const hashOtp = (otp, userId) =>
+    crypto.createHmac('sha256', `${process.env.JWT_SECRET}:${userId}`).update(String(otp).trim()).digest('hex');
 
 const safeEqualHex = (a, b) => {
     if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;

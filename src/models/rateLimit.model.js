@@ -6,16 +6,16 @@ const rateLimitSchema = new mongoose.Schema({
     key: {
         type: String,
         required: true,
-        unique: true
+        unique: true,
     },
     count: {
         type: Number,
-        default: 0
+        default: 0,
     },
     expiresAt: {
         type: Date,
-        required: true
-    }
+        required: true,
+    },
 });
 
 rateLimitSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

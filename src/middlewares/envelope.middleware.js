@@ -23,9 +23,12 @@ const wrap = (status, body) => {
     const { message, code, ...details } = isObject ? body : {};
     const error = {
         code: typeof code === 'string' && code ? code : codeFor(status),
-        message: typeof message === 'string' && message
-            ? message
-            : (typeof body === 'string' && body ? body : 'Something went wrong'),
+        message:
+            typeof message === 'string' && message
+                ? message
+                : typeof body === 'string' && body
+                  ? body
+                  : 'Something went wrong',
     };
     // Extra fields of an error body (e.g. retryAfter on 429) are kept.
     if (Object.keys(details).length) error.details = details;

@@ -3,8 +3,17 @@
 
 // Built-in category ids; mirrors CATEGORIES in client/src/helpers/categories.js.
 const CATEGORY_IDS = [
-    'foodDining', 'groceries', 'transport', 'rent', 'utilities', 'shopping',
-    'entertainment', 'health', 'travel', 'education', 'other',
+    'foodDining',
+    'groceries',
+    'transport',
+    'rent',
+    'utilities',
+    'shopping',
+    'entertainment',
+    'health',
+    'travel',
+    'education',
+    'other',
 ];
 
 // Notification kinds a user can turn off. Personal notifications ("someone

@@ -6,7 +6,19 @@ test('parseMonth accepts YYYY-MM and gives the next month as the upper bound', (
     assert.deepEqual(parseMonth('2026-12'), { key: '2026-12', from: '2026-12', to: '2027-01' });
     assert.deepEqual(parseMonth('2026-01'), { key: '2026-01', from: '2026-01', to: '2026-02' });
     assert.deepEqual(parseMonth('2026-09'), { key: '2026-09', from: '2026-09', to: '2026-10' });
-    for (const bad of ['2026-13', '2026-00', '2026-1', '26-12', '2026-12-01', '', null, undefined, 202612, ['2026-12'], { $gt: '' }]) {
+    for (const bad of [
+        '2026-13',
+        '2026-00',
+        '2026-1',
+        '26-12',
+        '2026-12-01',
+        '',
+        null,
+        undefined,
+        202612,
+        ['2026-12'],
+        { $gt: '' },
+    ]) {
         assert.equal(parseMonth(bad), null, String(bad));
     }
 });

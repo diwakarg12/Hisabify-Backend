@@ -22,24 +22,39 @@ const rng = (seed) => () => {
 
 test('empty and all-zero input', () => {
     assert.deepEqual(simplifyDebts([]), { transfers: [], residualPaise: 0 });
-    assert.deepEqual(simplifyDebts([{ key: 'a', paise: 0 }, { key: 'b', paise: 0 }]), { transfers: [], residualPaise: 0 });
+    assert.deepEqual(
+        simplifyDebts([
+            { key: 'a', paise: 0 },
+            { key: 'b', paise: 0 },
+        ]),
+        { transfers: [], residualPaise: 0 },
+    );
 });
 
 test('two parties', () => {
-    const r = simplifyDebts([{ key: 'u:a', paise: 500 }, { key: 'u:b', paise: -500 }]);
+    const r = simplifyDebts([
+        { key: 'u:a', paise: 500 },
+        { key: 'u:b', paise: -500 },
+    ]);
     assert.deepEqual(r.transfers, [{ from: 'u:b', to: 'u:a', paise: 500 }]);
 });
 
 test('chain A owes B, B owes C collapses to one payment', () => {
     // A -100, B 0, C +100
-    const r = simplifyDebts([{ key: 'a', paise: -100 }, { key: 'b', paise: 0 }, { key: 'c', paise: 100 }]);
+    const r = simplifyDebts([
+        { key: 'a', paise: -100 },
+        { key: 'b', paise: 0 },
+        { key: 'c', paise: 100 },
+    ]);
     assert.deepEqual(r.transfers, [{ from: 'a', to: 'c', paise: 100 }]);
 });
 
 test('two independent zero-sum pairs give exactly 2 payments', () => {
     const nets = [
-        { key: 'a', paise: 700 }, { key: 'b', paise: -700 },
-        { key: 'c', paise: 300 }, { key: 'd', paise: -300 },
+        { key: 'a', paise: 700 },
+        { key: 'b', paise: -700 },
+        { key: 'c', paise: 300 },
+        { key: 'd', paise: -300 },
     ];
     const r = simplifyDebts(nets);
     assert.equal(r.transfers.length, 2);
@@ -50,8 +65,11 @@ test('finds the minimum where plain greedy needs one more payment', () => {
     // Greedy pairs 6 with -5 first and ends with 4 payments; optimum is 3:
     // {6,-6} and {5,-2,-3}... here: +6 +5 -5 -3 -3 -> groups {6,-3,-3} and {5,-5}.
     const nets = [
-        { key: 'a', paise: 6 }, { key: 'b', paise: 5 },
-        { key: 'c', paise: -5 }, { key: 'd', paise: -3 }, { key: 'e', paise: -3 },
+        { key: 'a', paise: 6 },
+        { key: 'b', paise: 5 },
+        { key: 'c', paise: -5 },
+        { key: 'd', paise: -3 },
+        { key: 'e', paise: -3 },
     ];
     const r = simplifyDebts(nets);
     assert.equal(r.transfers.length, 3);
@@ -60,8 +78,11 @@ test('finds the minimum where plain greedy needs one more payment', () => {
 
 test('same result whatever the input order', () => {
     const nets = [
-        { key: 'u:1', paise: 1500 }, { key: 'u:2', paise: -400 }, { key: 'd:3', paise: -600 },
-        { key: 'u:4', paise: 250 }, { key: 'u:5', paise: -750 },
+        { key: 'u:1', paise: 1500 },
+        { key: 'u:2', paise: -400 },
+        { key: 'd:3', paise: -600 },
+        { key: 'u:4', paise: 250 },
+        { key: 'u:5', paise: -750 },
     ];
     const first = simplifyDebts(nets);
     const rand = rng(7);
@@ -73,7 +94,11 @@ test('same result whatever the input order', () => {
 
 test('rounding noise up to 1 paisa per party is absorbed', () => {
     for (const noise of [1, -1, 2, -3]) {
-        const nets = [{ key: 'a', paise: 3334 + noise }, { key: 'b', paise: -1667 }, { key: 'c', paise: -1667 }];
+        const nets = [
+            { key: 'a', paise: 3334 + noise },
+            { key: 'b', paise: -1667 },
+            { key: 'c', paise: -1667 },
+        ];
         const r = simplifyDebts(nets);
         assert.equal(r.residualPaise, 0);
         const total = r.transfers.reduce((s, t) => s + t.paise, 0);
@@ -82,14 +107,18 @@ test('rounding noise up to 1 paisa per party is absorbed', () => {
 });
 
 test('a large imbalance is reported, not absorbed', () => {
-    const r = simplifyDebts([{ key: 'a', paise: 1000 }, { key: 'b', paise: -900 }]);
+    const r = simplifyDebts([
+        { key: 'a', paise: 1000 },
+        { key: 'b', paise: -900 },
+    ]);
     assert.equal(r.residualPaise, 100);
     assert.deepEqual(r.transfers, [{ from: 'b', to: 'a', paise: 900 }]);
 });
 
 test('more parties than the exact limit falls back to greedy', () => {
     const nets = [];
-    for (let i = 0; i < EXACT_LIMIT + 6; i++) nets.push({ key: `p${String(i).padStart(2, '0')}`, paise: i % 2 ? -100 * i : 100 * (i + 1) });
+    for (let i = 0; i < EXACT_LIMIT + 6; i++)
+        nets.push({ key: `p${String(i).padStart(2, '0')}`, paise: i % 2 ? -100 * i : 100 * (i + 1) });
     const sum = nets.reduce((s, n) => s + n.paise, 0);
     nets.push({ key: 'zz', paise: -sum });
     const r = simplifyDebts(nets);

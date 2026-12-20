@@ -1,7 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Types } = require('mongoose');
-const { computeNetsFromLedger, computeMonthStats, nameHintsFromLedger, monthOf } = require('../src/utils/groupBalances');
+const {
+    computeNetsFromLedger,
+    computeMonthStats,
+    nameHintsFromLedger,
+    monthOf,
+} = require('../src/utils/groupBalances');
 const { buildGroupBalanceView, summarize } = require('../src/utils/balanceView');
 
 const id = () => new Types.ObjectId();
@@ -18,28 +23,79 @@ const usersById = new Map([
     [String(bob), { _id: bob, firstName: 'Bob', lastName: '' }],
     [String(left), { _id: left, firstName: 'Lefty', lastName: 'L' }],
 ]);
-const split = (...parts) => ({ splits: parts.map(([who, amt, name]) => (who.dummy
-    ? { user: null, dummyId: who.dummy, name: name || null, splittedAmount: amt }
-    : { user: who, dummyId: null, splittedAmount: amt })) });
+const split = (...parts) => ({
+    splits: parts.map(([who, amt, name]) =>
+        who.dummy
+            ? { user: null, dummyId: who.dummy, name: name || null, splittedAmount: amt }
+            : { user: who, dummyId: null, splittedAmount: amt },
+    ),
+});
 
 const rows = [
     // New-style expense: I paid 300 for me, Bob, Guesty (December).
-    { exp: { amount: 300, paidBy: { user: me }, createdBy: me, type: 'expense', description: 'Dinner', date: '2026-12-05' },
-        split: split([me, 100], [bob, 100], [{ dummy: guest._id }, 100, 'Guesty']) },
+    {
+        exp: {
+            amount: 300,
+            paidBy: { user: me },
+            createdBy: me,
+            type: 'expense',
+            description: 'Dinner',
+            date: '2026-12-05',
+        },
+        split: split([me, 100], [bob, 100], [{ dummy: guest._id }, 100, 'Guesty']),
+    },
     // Legacy row, payer stored as the guest id in createdFor (November).
-    { exp: { amount: 90, createdBy: me, createdFor: guest._id, description: 'Cab', date: '2026-11-30' },
-        split: split([me, 45], [bob, 45]) },
+    {
+        exp: { amount: 90, createdBy: me, createdFor: guest._id, description: 'Cab', date: '2026-11-30' },
+        split: split([me, 45], [bob, 45]),
+    },
     // Legacy settlement: Bob paid me 50 (December). Moves balances, not spending.
-    { exp: { amount: 50, createdBy: bob, createdFor: bob, description: 'Settlement: Bob settled with Me', date: '2026-12-10' },
-        split: split([me, 50]) },
+    {
+        exp: {
+            amount: 50,
+            createdBy: bob,
+            createdFor: bob,
+            description: 'Settlement: Bob settled with Me',
+            date: '2026-12-10',
+        },
+        split: split([me, 50]),
+    },
     // Deleted account and former member owe me; removed guest owes too.
-    { exp: { amount: 120, paidBy: { user: me }, createdBy: me, type: 'expense', description: 'Old', date: '2026-10-01' },
-        split: split([gone, 40], [left, 40], [{ dummy: removedGuest }, 40, 'Ravi']) },
+    {
+        exp: {
+            amount: 120,
+            paidBy: { user: me },
+            createdBy: me,
+            type: 'expense',
+            description: 'Old',
+            date: '2026-10-01',
+        },
+        split: split([gone, 40], [left, 40], [{ dummy: removedGuest }, 40, 'Ravi']),
+    },
     // No split doc: skipped everywhere.
-    { exp: { amount: 999, paidBy: { user: bob }, createdBy: bob, type: 'expense', description: 'Broken', date: '2026-12-01' }, split: null },
+    {
+        exp: {
+            amount: 999,
+            paidBy: { user: bob },
+            createdBy: bob,
+            type: 'expense',
+            description: 'Broken',
+            date: '2026-12-01',
+        },
+        split: null,
+    },
     // No date: counted in the month it was created.
-    { exp: { amount: 20, paidBy: { user: bob }, createdBy: bob, type: 'expense', description: 'Tea', createdAt: new Date('2026-12-20T03:00:00Z') },
-        split: split([me, 10], [bob, 10]) },
+    {
+        exp: {
+            amount: 20,
+            paidBy: { user: bob },
+            createdBy: bob,
+            type: 'expense',
+            description: 'Tea',
+            createdAt: new Date('2026-12-20T03:00:00Z'),
+        },
+        split: split([me, 10], [bob, 10]),
+    },
 ];
 const ledger = { group, rows };
 const k = (x) => `u:${x}`;
@@ -75,8 +131,12 @@ test('month stats skip settlements, use the date prefix and fall back to created
 test('view: former, deleted and removed-guest balances are listed apart and never suggested', () => {
     const { net } = computeNetsFromLedger(ledger);
     const view = buildGroupBalanceView({
-        group, nets: net, usersById, meKey: k(me),
-        monthStats: computeMonthStats(ledger, '2026-12'), nameHints: nameHintsFromLedger(ledger),
+        group,
+        nets: net,
+        usersById,
+        meKey: k(me),
+        monthStats: computeMonthStats(ledger, '2026-12'),
+        nameHints: nameHintsFromLedger(ledger),
     });
     const byKey = new Map(view.parties.map((p) => [p.key, p]));
     assert.equal(byKey.get(k(gone)).isDeletedAccount, true);
@@ -112,6 +172,15 @@ test('view lists every member and guest, even with no balance', () => {
 });
 
 test('summary nets each group separately', () => {
-    const s = summarize([{ myNet: 100.5, month: { myShare: 10, myPaid: 0 } }, { myNet: -40.25, month: { myShare: 5.5, myPaid: 7 } }], '2026-12');
-    assert.deepEqual(s, { totals: { youAreOwed: 100.5, youOwe: 40.25, net: 60.25 }, monthTotals: { groupShare: 15.5, groupPaid: 7 } });
+    const s = summarize(
+        [
+            { myNet: 100.5, month: { myShare: 10, myPaid: 0 } },
+            { myNet: -40.25, month: { myShare: 5.5, myPaid: 7 } },
+        ],
+        '2026-12',
+    );
+    assert.deepEqual(s, {
+        totals: { youAreOwed: 100.5, youOwe: 40.25, net: 60.25 },
+        monthTotals: { groupShare: 15.5, groupPaid: 7 },
+    });
 });

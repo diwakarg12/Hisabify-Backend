@@ -14,8 +14,14 @@ const USER = '64b7f0c2a1b2c3d4e5f60718';
 // Cloudinary's documented algorithm: sort the parameters, join as
 // key=value with &, append the API secret, SHA-1 hex.
 const expectedSignature = (params, secret) => {
-    const str = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join('&');
-    return crypto.createHash('sha1').update(str + secret).digest('hex');
+    const str = Object.keys(params)
+        .sort()
+        .map((k) => `${k}=${params[k]}`)
+        .join('&');
+    return crypto
+        .createHash('sha1')
+        .update(str + secret)
+        .digest('hex');
 };
 
 test('signature matches Cloudinary algorithm', () => {
@@ -38,16 +44,30 @@ test('each signature names a different file; avatar prefix and size', () => {
 });
 
 test('bad kind and missing config', () => {
-    assert.throws(() => signUpload('pdf', USER, { env: ENV }), (e) => e instanceof UploadError && e.status === 400);
-    assert.throws(() => signUpload('__proto__', USER, { env: ENV }), (e) => e.status === 400);
-    assert.throws(() => signUpload('receipt', USER, { env: { ...ENV, CLOUDINARY_SECRET_KEY: '' } }), (e) => e.status === 503);
+    assert.throws(
+        () => signUpload('pdf', USER, { env: ENV }),
+        (e) => e instanceof UploadError && e.status === 400,
+    );
+    assert.throws(
+        () => signUpload('__proto__', USER, { env: ENV }),
+        (e) => e.status === 400,
+    );
+    assert.throws(
+        () => signUpload('receipt', USER, { env: { ...ENV, CLOUDINARY_SECRET_KEY: '' } }),
+        (e) => e.status === 503,
+    );
 });
 
 test('upload URL override only outside production', () => {
     const stub = 'http://localhost:3100/stub-upload';
-    assert.equal(signUpload('receipt', USER, { env: { ...ENV, CLOUDINARY_UPLOAD_URL: stub } }).uploadUrl,
-        'https://api.cloudinary.com/v1_1/mycloud/image/upload');
-    assert.equal(signUpload('receipt', USER, { env: { ...ENV, NODE_ENV: 'test', CLOUDINARY_UPLOAD_URL: stub } }).uploadUrl, stub);
+    assert.equal(
+        signUpload('receipt', USER, { env: { ...ENV, CLOUDINARY_UPLOAD_URL: stub } }).uploadUrl,
+        'https://api.cloudinary.com/v1_1/mycloud/image/upload',
+    );
+    assert.equal(
+        signUpload('receipt', USER, { env: { ...ENV, NODE_ENV: 'test', CLOUDINARY_UPLOAD_URL: stub } }).uploadUrl,
+        stub,
+    );
 });
 
 test('test runs use a separate folder', () => {

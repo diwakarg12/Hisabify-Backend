@@ -53,7 +53,9 @@ const sendError = (res, error) => {
     return res.status(500).json({ message: 'Something went wrong, please try again' });
 };
 
-const fail = (status, message) => { throw new LendBorrowError(status, message); };
+const fail = (status, message) => {
+    throw new LendBorrowError(status, message);
+};
 
 const resolveDate = (date) => {
     if (date === undefined || date === null || date === '') return todayIST();
@@ -62,8 +64,7 @@ const resolveDate = (date) => {
     return date;
 };
 
-const isParty = (rec, meId) =>
-    idStr(rec.from?.user) === String(meId) || idStr(rec.to?.user) === String(meId);
+const isParty = (rec, meId) => idStr(rec.from?.user) === String(meId) || idStr(rec.to?.user) === String(meId);
 
 const otherSide = (rec, meId) => (idStr(rec.from?.user) === String(meId) ? 'to' : 'from');
 
@@ -76,8 +77,16 @@ const loadNames = async (records) => {
         if (r.source?.groupId) groupIds.add(idStr(r.source.groupId));
     }
     const [users, groups] = await Promise.all([
-        userIds.size ? User.find({ _id: { $in: [...userIds] } }).select('firstName lastName').lean() : [],
-        groupIds.size ? Group.find({ _id: { $in: [...groupIds] } }).select('groupName').lean() : [],
+        userIds.size
+            ? User.find({ _id: { $in: [...userIds] } })
+                  .select('firstName lastName')
+                  .lean()
+            : [],
+        groupIds.size
+            ? Group.find({ _id: { $in: [...groupIds] } })
+                  .select('groupName')
+                  .lean()
+            : [],
     ]);
     return {
         users: new Map(users.map((u) => [String(u._id), u])),
@@ -125,9 +134,10 @@ lendBorrowRouter.get('/', userAuth, async (req, res) => {
         const views = [
             ...records.map((r) => viewFor(r, me, users, groups)).filter(Boolean),
             ...legacyRows.filter(isLegacyLendBorrow).map(legacyView),
-        ].sort((a, b) =>
-            (b.date || '').localeCompare(a.date || '')
-            || new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+        ].sort(
+            (a, b) =>
+                (b.date || '').localeCompare(a.date || '') || new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
+        );
         res.status(200).json({ message: 'Success!', records: views });
     } catch (error) {
         return sendError(res, error);
@@ -136,34 +146,40 @@ lendBorrowRouter.get('/', userAuth, async (req, res) => {
 
 // ─── FIND AN ACCOUNT (exact phone or email) ──────────────────────────────────
 // Only the name and id come back, never the account's email or phone.
-lendBorrowRouter.get('/find-person', userAuth, findPersonLimiter, validate({ query: schema.findPersonQuery }), async (req, res) => {
-    try {
-        const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
-        const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
-        let filter;
-        if (email) {
-            if (!validator.isEmail(email)) return res.status(200).json({ found: false });
-            filter = { email };
-        } else if (phone) {
-            let candidates;
-            try {
-                candidates = phoneCandidates(phone);
-            } catch {
-                return res.status(200).json({ found: false });
+lendBorrowRouter.get(
+    '/find-person',
+    userAuth,
+    findPersonLimiter,
+    validate({ query: schema.findPersonQuery }),
+    async (req, res) => {
+        try {
+            const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+            const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
+            let filter;
+            if (email) {
+                if (!validator.isEmail(email)) return res.status(200).json({ found: false });
+                filter = { email };
+            } else if (phone) {
+                let candidates;
+                try {
+                    candidates = phoneCandidates(phone);
+                } catch {
+                    return res.status(200).json({ found: false });
+                }
+                if (!candidates.length) return res.status(200).json({ found: false });
+                filter = { phone: { $in: candidates } };
+            } else {
+                return res.status(400).json({ message: 'Give a phone number or an email' });
             }
-            if (!candidates.length) return res.status(200).json({ found: false });
-            filter = { phone: { $in: candidates } };
-        } else {
-            return res.status(400).json({ message: 'Give a phone number or an email' });
+            const user = await User.findOne(filter).select('firstName lastName').lean();
+            if (!user) return res.status(200).json({ found: false });
+            if (String(user._id) === String(req.user._id)) return res.status(200).json({ found: false, self: true });
+            res.status(200).json({ found: true, userId: String(user._id), name: fullName(user) });
+        } catch (error) {
+            return sendError(res, error);
         }
-        const user = await User.findOne(filter).select('firstName lastName').lean();
-        if (!user) return res.status(200).json({ found: false });
-        if (String(user._id) === String(req.user._id)) return res.status(200).json({ found: false, self: true });
-        res.status(200).json({ found: true, userId: String(user._id), name: fullName(user) });
-    } catch (error) {
-        return sendError(res, error);
-    }
-});
+    },
+);
 
 // ─── ADD ─────────────────────────────────────────────────────────────────────
 // Body: direction 'lent' | 'borrowed', counterparty { userId } | { name, phone? },
@@ -257,70 +273,95 @@ const linkedMessage = async (record) => {
 // ─── EDIT (and convert an old record) ────────────────────────────────────────
 // Amount is locked. Shared: direction, date, note. Private: also the person
 // (name/phone, or link to an account, which shares the record).
-lendBorrowRouter.patch('/:id', userAuth, validate({ params: schema.lendBorrowParams, body: schema.lendBorrowEditBody }), async (req, res) => {
-    try {
-        const me = req.user;
-        const { record, legacy } = await loadTarget(req.params.id, me);
+lendBorrowRouter.patch(
+    '/:id',
+    userAuth,
+    validate({ params: schema.lendBorrowParams, body: schema.lendBorrowEditBody }),
+    async (req, res) => {
+        try {
+            const me = req.user;
+            const { record, legacy } = await loadTarget(req.params.id, me);
 
-        if (legacy) {
-            const parsed = parseLegacy(legacy);
-            const other = { user: null, name: parsed.name, phone: null };
-            const mine = meParty(me);
-            const amountPaise = Number.isSafeInteger(legacy.amountPaise) ? legacy.amountPaise : toPaise(legacy.amount);
-            const doc = new LendBorrow({
-                from: parsed.direction === 'lent' ? mine : other,
-                to: parsed.direction === 'lent' ? other : mine,
-                amountPaise,
-                amount: fromPaise(amountPaise),
-                date: String(legacy.date || todayIST()).slice(0, 10),
-                note: parsed.note.slice(0, 200),
-                createdBy: me._id,
-                legacyExpenseId: legacy._id,
-                createdAt: legacy.createdAt,
-            });
-            const changes = await applyEdit(doc, req.body, me, { wasPrivate: true });
-            legacy.isDeleted = true;
-            await withTransaction(async (session) => {
-                await doc.save({ session });
-                await legacy.save({ session });
-            });
-            await logEvent({
-                action: 'LEND_BORROW_CONVERTED',
-                description: 'Old lend/borrow record converted on edit',
-                performedBy: me._id,
-                expense: legacy._id,
-                meta: { lendBorrowId: doc._id, amount: doc.amount },
-            });
-            if (changes.linkedTo) {
-                await notifyLendBorrow({ record: doc, actor: me, recipientId: changes.linkedTo, action: 'ADDED', shared: true });
+            if (legacy) {
+                const parsed = parseLegacy(legacy);
+                const other = { user: null, name: parsed.name, phone: null };
+                const mine = meParty(me);
+                const amountPaise = Number.isSafeInteger(legacy.amountPaise)
+                    ? legacy.amountPaise
+                    : toPaise(legacy.amount);
+                const doc = new LendBorrow({
+                    from: parsed.direction === 'lent' ? mine : other,
+                    to: parsed.direction === 'lent' ? other : mine,
+                    amountPaise,
+                    amount: fromPaise(amountPaise),
+                    date: String(legacy.date || todayIST()).slice(0, 10),
+                    note: parsed.note.slice(0, 200),
+                    createdBy: me._id,
+                    legacyExpenseId: legacy._id,
+                    createdAt: legacy.createdAt,
+                });
+                const changes = await applyEdit(doc, req.body, me, { wasPrivate: true });
+                legacy.isDeleted = true;
+                await withTransaction(async (session) => {
+                    await doc.save({ session });
+                    await legacy.save({ session });
+                });
+                await logEvent({
+                    action: 'LEND_BORROW_CONVERTED',
+                    description: 'Old lend/borrow record converted on edit',
+                    performedBy: me._id,
+                    expense: legacy._id,
+                    meta: { lendBorrowId: doc._id, amount: doc.amount },
+                });
+                if (changes.linkedTo) {
+                    await notifyLendBorrow({
+                        record: doc,
+                        actor: me,
+                        recipientId: changes.linkedTo,
+                        action: 'ADDED',
+                        shared: true,
+                    });
+                }
+                return res.status(200).json({
+                    message: 'Record updated',
+                    record: await viewOne(doc.toObject(), me._id),
+                    replacedId: String(legacy._id),
+                });
             }
-            return res.status(200).json({ message: 'Record updated', record: await viewOne(doc.toObject(), me._id), replacedId: String(legacy._id) });
+
+            if (record.source) return res.status(409).json({ message: await linkedMessage(record) });
+
+            const side = otherSide(record, me._id);
+            const wasPrivate = !record[side]?.user;
+            const changes = await applyEdit(record, req.body, me, { wasPrivate });
+            await record.save();
+
+            await logEvent({
+                action: 'LEND_BORROW_UPDATED',
+                description: 'Lend/borrow record updated',
+                performedBy: me._id,
+                meta: { lendBorrowId: record._id, amount: record.amount },
+            });
+            const otherId = record[otherSide(record, me._id)]?.user;
+            if (otherId) {
+                await notifyLendBorrow(
+                    wasPrivate
+                        ? { record, actor: me, recipientId: otherId, action: 'ADDED', shared: true }
+                        : {
+                              record,
+                              actor: me,
+                              recipientId: otherId,
+                              action: 'UPDATED',
+                              previousDirection: changes.previousDirectionOfOther,
+                          },
+                );
+            }
+            res.status(200).json({ message: 'Record updated', record: await viewOne(record.toObject(), me._id) });
+        } catch (error) {
+            return sendError(res, error);
         }
-
-        if (record.source) return res.status(409).json({ message: await linkedMessage(record) });
-
-        const side = otherSide(record, me._id);
-        const wasPrivate = !record[side]?.user;
-        const changes = await applyEdit(record, req.body, me, { wasPrivate });
-        await record.save();
-
-        await logEvent({
-            action: 'LEND_BORROW_UPDATED',
-            description: 'Lend/borrow record updated',
-            performedBy: me._id,
-            meta: { lendBorrowId: record._id, amount: record.amount },
-        });
-        const otherId = record[otherSide(record, me._id)]?.user;
-        if (otherId) {
-            await notifyLendBorrow(wasPrivate
-                ? { record, actor: me, recipientId: otherId, action: 'ADDED', shared: true }
-                : { record, actor: me, recipientId: otherId, action: 'UPDATED', previousDirection: changes.previousDirectionOfOther });
-        }
-        res.status(200).json({ message: 'Record updated', record: await viewOne(record.toObject(), me._id) });
-    } catch (error) {
-        return sendError(res, error);
-    }
-});
+    },
+);
 
 // ─── DELETE ──────────────────────────────────────────────────────────────────
 lendBorrowRouter.delete('/:id', userAuth, validate({ params: schema.lendBorrowParams }), async (req, res) => {

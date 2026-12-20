@@ -8,7 +8,7 @@ const DOC = { key: '278d425bdf160c739803', secret: '7ad3773142a6692b25b8' };
 test('private channel auth matches the Pusher docs example', () => {
     assert.equal(
         channelAuth(DOC, '1234.1234', 'private-foobar'),
-        '278d425bdf160c739803:58df8b0c36d6982b82c3ecf6b4662e34fe8c25bba48f5369f135bf843651c3a4'
+        '278d425bdf160c739803:58df8b0c36d6982b82c3ecf6b4662e34fe8c25bba48f5369f135bf843651c3a4',
     );
 });
 
@@ -34,7 +34,17 @@ test('config: all four or nothing; stand-in hosts only outside production', () =
 
 test('signal does nothing without config', async () => {
     let calls = 0;
-    await signal(['a'], { t: 'notif' }, { env: {}, fetchImpl: async () => { calls += 1; return { ok: true }; } });
+    await signal(
+        ['a'],
+        { t: 'notif' },
+        {
+            env: {},
+            fetchImpl: async () => {
+                calls += 1;
+                return { ok: true };
+            },
+        },
+    );
     assert.equal(calls, 0);
 });
 
@@ -55,6 +65,15 @@ test('signal: deduplicates, splits above 100 channels, sends only the payload', 
 });
 
 test('signal never throws (network error or 500)', async () => {
-    await signal(['a'], { t: 'notif' }, { env: ENV, fetchImpl: async () => { throw new Error('down'); } });
+    await signal(
+        ['a'],
+        { t: 'notif' },
+        {
+            env: ENV,
+            fetchImpl: async () => {
+                throw new Error('down');
+            },
+        },
+    );
     await signal(['a'], { t: 'notif' }, { env: ENV, fetchImpl: async () => ({ ok: false, status: 500 }) });
 });
