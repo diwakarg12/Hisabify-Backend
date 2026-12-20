@@ -1,4 +1,6 @@
 const express = require('express');
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/misc');
 const Group = require('../models/group.model');
 const userAuth = require('../middlewares/userAuth.middleware');
 const User = require('../models/user.model');
@@ -8,7 +10,7 @@ const { assertGroupMember, isValidId } = require('../utils/groupAccess');
 const { notifyInviteSent, notifyInviteAnswered, withdrawInvites } = require('../utils/notificationHelper');
 const inviteRouter = express.Router();
 
-inviteRouter.post('/send/:groupId', userAuth, async (req, res) => {
+inviteRouter.post('/send/:groupId', userAuth, validate({ params: schema.inviteSendParams, body: schema.inviteSendBody }), async (req, res) => {
     try {
 
         const loggedInUser = req.user;
@@ -107,7 +109,7 @@ inviteRouter.get('/view/received-request', userAuth, async (req, res) => {
     }
 });
 
-inviteRouter.get('/view/sent-request/:groupId', userAuth, async (req, res) => {
+inviteRouter.get('/view/sent-request/:groupId', userAuth, validate({ params: schema.inviteGroupParams }), async (req, res) => {
     try {
 
         const loggedInUser = req.user;
@@ -140,7 +142,7 @@ inviteRouter.get('/view/sent-request/:groupId', userAuth, async (req, res) => {
     }
 });
 
-inviteRouter.post('/review/:status/:requestId/:groupId', userAuth, async (req, res) => {
+inviteRouter.post('/review/:status/:requestId/:groupId', userAuth, validate({ params: schema.inviteReviewParams }), async (req, res) => {
     try {
 
         const loggedInUser = req.user;

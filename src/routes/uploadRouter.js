@@ -1,4 +1,6 @@
 const express = require('express');
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/misc');
 const userAuth = require('../middlewares/userAuth.middleware');
 const { rateLimit } = require('../middlewares/rateLimit.middleware');
 const { signUpload, UploadError } = require('../utils/uploads');
@@ -15,7 +17,7 @@ const signLimiter = rateLimit({
 });
 
 // Body: { kind: 'receipt' | 'avatar' }
-uploadRouter.post('/sign', userAuth, signLimiter, (req, res) => {
+uploadRouter.post('/sign', userAuth, signLimiter, validate({ body: schema.uploadSignBody }), (req, res) => {
     try {
         const signed = signUpload(req.body?.kind, req.user._id);
         res.status(200).json({ message: 'Upload signed', ...signed });

@@ -1,4 +1,6 @@
 const express = require('express');
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/misc');
 const validator = require('validator');
 const userAuth = require('../middlewares/userAuth.middleware');
 const { rateLimit } = require('../middlewares/rateLimit.middleware');
@@ -134,7 +136,7 @@ lendBorrowRouter.get('/', userAuth, async (req, res) => {
 
 // ─── FIND AN ACCOUNT (exact phone or email) ──────────────────────────────────
 // Only the name and id come back, never the account's email or phone.
-lendBorrowRouter.get('/find-person', userAuth, findPersonLimiter, async (req, res) => {
+lendBorrowRouter.get('/find-person', userAuth, findPersonLimiter, validate({ query: schema.findPersonQuery }), async (req, res) => {
     try {
         const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
         const phone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
@@ -166,7 +168,7 @@ lendBorrowRouter.get('/find-person', userAuth, findPersonLimiter, async (req, re
 // ─── ADD ─────────────────────────────────────────────────────────────────────
 // Body: direction 'lent' | 'borrowed', counterparty { userId } | { name, phone? },
 //   amount, date?, note?
-lendBorrowRouter.post('/', userAuth, async (req, res) => {
+lendBorrowRouter.post('/', userAuth, validate({ body: schema.lendBorrowAddBody }), async (req, res) => {
     try {
         const me = req.user;
         const { direction, counterparty, amount, date, note } = req.body || {};
@@ -255,7 +257,7 @@ const linkedMessage = async (record) => {
 // ─── EDIT (and convert an old record) ────────────────────────────────────────
 // Amount is locked. Shared: direction, date, note. Private: also the person
 // (name/phone, or link to an account, which shares the record).
-lendBorrowRouter.patch('/:id', userAuth, async (req, res) => {
+lendBorrowRouter.patch('/:id', userAuth, validate({ params: schema.lendBorrowParams, body: schema.lendBorrowEditBody }), async (req, res) => {
     try {
         const me = req.user;
         const { record, legacy } = await loadTarget(req.params.id, me);
@@ -321,7 +323,7 @@ lendBorrowRouter.patch('/:id', userAuth, async (req, res) => {
 });
 
 // ─── DELETE ──────────────────────────────────────────────────────────────────
-lendBorrowRouter.delete('/:id', userAuth, async (req, res) => {
+lendBorrowRouter.delete('/:id', userAuth, validate({ params: schema.lendBorrowParams }), async (req, res) => {
     try {
         const me = req.user;
         const { record, legacy } = await loadTarget(req.params.id, me);

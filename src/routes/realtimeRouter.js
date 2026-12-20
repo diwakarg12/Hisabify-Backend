@@ -1,4 +1,6 @@
 const express = require('express');
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/misc');
 const userAuth = require('../middlewares/userAuth.middleware');
 const { rateLimit } = require('../middlewares/rateLimit.middleware');
 const { pusherConfig, channelAuth, userChannel } = require('../utils/realtime');
@@ -22,7 +24,7 @@ realtimeRouter.get('/config', userAuth, (req, res) => {
 });
 
 // Pusher's private-channel auth. Only the user's own channel is signed.
-realtimeRouter.post('/auth', userAuth, authLimiter, (req, res) => {
+realtimeRouter.post('/auth', userAuth, authLimiter, validate({ body: schema.realtimeAuthBody }), (req, res) => {
     const cfg = pusherConfig();
     if (!cfg) return res.status(404).json({ message: 'Live updates are not set up' });
     const socketId = String(req.body?.socket_id || '');

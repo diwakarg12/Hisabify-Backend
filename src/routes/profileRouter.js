@@ -1,7 +1,8 @@
 const express = require('express');
+const { validate, firstProblem } = require('../middlewares/validate.middleware');
+const { profileUpdateBody, profileRules, settingsBody, currentPasswordBody, emailChangeStartBody, emailChangeConfirmBody, updatePhoneBody } = require('../schemas/profile');
 const User = require('../models/user.model');
 const userAuth = require('../middlewares/userAuth.middleware');
-const { updateProfileValidation } = require('../utils/apiValidation');
 const logEvent = require('../utils/logger');
 const { clearAuthCookie } = require('../utils/authCookie');
 const { isAllowedImageDataUri } = require('../utils/apiValidation');
@@ -85,7 +86,7 @@ profileRouter.get('/view', userAuth, async (req, res) => {
     }
 });
 
-profileRouter.patch('/update', userAuth, async (req, res) => {
+profileRouter.patch('/update', userAuth, validate({ body: profileUpdateBody }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         if (!loggedInUser || !loggedInUser._id) {
@@ -111,10 +112,9 @@ profileRouter.patch('/update', userAuth, async (req, res) => {
             return res.status(400).json({ message: "Profile photo must be an image uploaded from the app" });
         }
 
-        try {
-            updateProfileValidation(updates);
-        } catch (validationError) {
-            return res.status(400).json({ message: validationError.message });
+        const problem = firstProblem(profileRules, updates);
+        if (problem) {
+            return res.status(400).json({ message: problem });
         }
 
         if (isAllowedImageDataUri(updates.profile)) {
@@ -158,7 +158,7 @@ profileRouter.patch('/update', userAuth, async (req, res) => {
 });
 
 // ─── SETTINGS (#12) ──────────────────────────────────────────────────────────
-profileRouter.patch('/settings', userAuth, async (req, res) => {
+profileRouter.patch('/settings', userAuth, validate({ body: settingsBody }), async (req, res) => {
     try {
         let update;
         try {
@@ -182,7 +182,7 @@ profileRouter.patch('/settings', userAuth, async (req, res) => {
 // history and balances need them) and show the user as "Former member".
 const balanceText = (net) => net > 0 ? `you are owed ₹${net}` : `you owe ₹${Math.abs(net)}`;
 
-profileRouter.delete('/delete', userAuth, reauthLimiter, async (req, res) => {
+profileRouter.delete('/delete', userAuth, reauthLimiter, validate({ body: currentPasswordBody }), async (req, res) => {
     try {
         const me = req.user;
         const { currentPassword } = req.body || {};
@@ -296,7 +296,7 @@ profileRouter.delete('/delete', userAuth, reauthLimiter, async (req, res) => {
 
 // ─── EMAIL CHANGE WITH A CODE (#12) ──────────────────────────────────────────
 // Step 1: password + new address → a code is sent to the new address.
-profileRouter.post('/email-change/start', userAuth, reauthLimiter, emailCodeLimiter, async (req, res) => {
+profileRouter.post('/email-change/start', userAuth, reauthLimiter, emailCodeLimiter, validate({ body: emailChangeStartBody }), async (req, res) => {
     try {
         const me = req.user;
         const { newEmail, currentPassword } = req.body || {};
@@ -334,7 +334,7 @@ profileRouter.post('/email-change/start', userAuth, reauthLimiter, emailCodeLimi
 });
 
 // Step 2: the code → the email changes; the old address is told.
-profileRouter.post('/email-change/confirm', userAuth, emailConfirmLimiter, async (req, res) => {
+profileRouter.post('/email-change/confirm', userAuth, emailConfirmLimiter, validate({ body: emailChangeConfirmBody }), async (req, res) => {
     try {
         const me = req.user;
         const code = String(req.body?.code || '').trim();
@@ -415,7 +415,7 @@ profileRouter.patch('/update-email', userAuth, (req, res) => {
     res.status(410).json({ message: "Please update the app to change your email." });
 });
 
-profileRouter.patch('/update-phone', userAuth, reauthLimiter, async (req, res) => {
+profileRouter.patch('/update-phone', userAuth, reauthLimiter, validate({ body: updatePhoneBody }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         const { phone, currentPassword } = req.body || {};

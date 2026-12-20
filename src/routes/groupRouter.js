@@ -1,4 +1,6 @@
 const express = require('express');
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/group');
 const Group = require('../models/group.model');
 const userAuth = require('../middlewares/userAuth.middleware');
 const User = require('../models/user.model');
@@ -44,7 +46,7 @@ const readMonth = (req) => {
 
 // All-time balances for every group the user is in, plus spending for one
 // month when ?month= is given. Read-only; about 5 queries in total.
-groupRouter.get('/balances/summary', userAuth, async (req, res) => {
+groupRouter.get('/balances/summary', userAuth, validate({ query: schema.monthQuery }), async (req, res) => {
     try {
         const { month, error } = readMonth(req);
         if (error) return res.status(400).json({ message: error });
@@ -65,7 +67,7 @@ groupRouter.get('/balances/summary', userAuth, async (req, res) => {
 });
 
 // The same balances for one group.
-groupRouter.get('/:groupId/balances', userAuth, async (req, res) => {
+groupRouter.get('/:groupId/balances', userAuth, validate({ query: schema.monthQuery, params: schema.groupParams }), async (req, res) => {
     try {
         const { month, error } = readMonth(req);
         if (error) return res.status(400).json({ message: error });
@@ -80,7 +82,7 @@ groupRouter.get('/:groupId/balances', userAuth, async (req, res) => {
     }
 });
 
-groupRouter.post('/create', userAuth, async (req, res) => {
+groupRouter.post('/create', userAuth, validate({ body: schema.createBody }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         if (!loggedInUser) {
@@ -153,7 +155,7 @@ groupRouter.post('/create', userAuth, async (req, res) => {
 });
 
 // Add a dummy user to an existing group (admin only)
-groupRouter.post('/add-dummy/:groupId', userAuth, async (req, res) => {
+groupRouter.post('/add-dummy/:groupId', userAuth, validate({ body: schema.addDummyBody, params: schema.groupParams }), async (req, res) => {
     try {
         const { groupId } = req.params;
         const { name } = req.body;
@@ -204,7 +206,7 @@ groupRouter.post('/add-dummy/:groupId', userAuth, async (req, res) => {
 });
 
 // Remove a dummy user from group (admin only)
-groupRouter.delete('/remove-dummy/:groupId/:dummyId', userAuth, async (req, res) => {
+groupRouter.delete('/remove-dummy/:groupId/:dummyId', userAuth, validate({ params: schema.removeDummyParams }), async (req, res) => {
     try {
         const { groupId, dummyId } = req.params;
         const loggedInUser = req.user;
@@ -252,7 +254,7 @@ const searchLimiter = rateLimit({
     message: "Too many searches. Please slow down.",
 });
 
-groupRouter.get('/searchUser/:query?', userAuth, searchLimiter, async (req, res) => {
+groupRouter.get('/searchUser/:query?', userAuth, searchLimiter, validate({ params: schema.searchParams, query: schema.searchQuery }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         const searchQuery = String(req.params.query || req.query.query || "").trim().slice(0, 100);
@@ -305,7 +307,7 @@ groupRouter.get('/view', userAuth, async (req, res) => {
     }
 });
 
-groupRouter.put('/update/:groupId', userAuth, async (req, res) => {
+groupRouter.put('/update/:groupId', userAuth, validate({ params: schema.groupParams, body: schema.updateBody }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         const { groupId } = req.params;
@@ -363,7 +365,7 @@ groupRouter.put('/update/:groupId', userAuth, async (req, res) => {
     }
 });
 
-groupRouter.post('/remove-user/:groupId/:userId', userAuth, async (req, res) => {
+groupRouter.post('/remove-user/:groupId/:userId', userAuth, validate({ params: schema.removeUserParams }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         const { groupId, userId } = req.params;
@@ -430,7 +432,7 @@ groupRouter.post('/remove-user/:groupId/:userId', userAuth, async (req, res) => 
 // Any member may leave once their balance is settled. When the owner leaves,
 // the member they choose (newOwnerId) takes over, or by default the member who
 // has been in the group longest.
-groupRouter.post('/leave/:groupId', userAuth, async (req, res) => {
+groupRouter.post('/leave/:groupId', userAuth, validate({ params: schema.groupParams, body: schema.leaveBody }), async (req, res) => {
     try {
         const me = req.user;
         const access = await assertGroupMember(req.params.groupId, me._id);
@@ -480,7 +482,7 @@ groupRouter.post('/leave/:groupId', userAuth, async (req, res) => {
     }
 });
 
-groupRouter.delete('/delete/:groupId', userAuth, async (req, res) => {
+groupRouter.delete('/delete/:groupId', userAuth, validate({ params: schema.groupParams }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         const { groupId } = req.params;

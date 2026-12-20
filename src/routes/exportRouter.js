@@ -1,4 +1,6 @@
 const express = require('express');
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/misc');
 const userAuth = require('../middlewares/userAuth.middleware');
 const { rateLimit } = require('../middlewares/rateLimit.middleware');
 const Expense = require('../models/expense.model');
@@ -165,7 +167,7 @@ const groupRows = async (me, groups, range) => {
 
 const exportRouter = express.Router();
 
-exportRouter.get('/', userAuth, exportLimiter, async (req, res) => {
+exportRouter.get('/', userAuth, exportLimiter, validate({ query: schema.exportQuery }), async (req, res) => {
     try {
         const me = req.user._id;
         const range = readRange(req.query);

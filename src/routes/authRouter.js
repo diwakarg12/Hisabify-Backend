@@ -4,7 +4,8 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const validator = require('validator');
 const sendResetOtp = require('../utils/sendResetOtp');
-const { signupValidation, loginValidation, STRONG_PASSWORD_MESSAGE } = require('../utils/apiValidation');
+const { validate } = require('../middlewares/validate.middleware');
+const { signupBody, loginBody, validEmailBody, verifyResetOtpBody, STRONG_PASSWORD_MESSAGE } = require('../schemas/auth');
 const logEvent = require('../utils/logger');
 const { signToken, setAuthCookie, clearAuthCookie } = require('../utils/authCookie');
 const { rateLimit, clientIp, normalise } = require('../middlewares/rateLimit.middleware');
@@ -80,21 +81,6 @@ const verifyOtpLimiter = rateLimit({
 
 // Validation runs before limiters keyed on body input, so oversized or junk
 // values are rejected without ever being written to the rate-limit collection.
-const validateWith = (validate) => (req, res, next) => {
-    try {
-        validate(req.body || {});
-        return next();
-    } catch (error) {
-        return res.status(400).json({ message: error.message });
-    }
-};
-
-const requireValidEmail = validateWith((body) => {
-    const email = String(body.email || '').trim();
-    if (!email || email.length > 254 || !validator.isEmail(email)) {
-        throw new Error("Please enter a valid email address");
-    }
-});
 
 // Compared against when the account doesn't exist, so the response time of
 // login doesn't reveal which emails/phones are registered.
@@ -103,7 +89,7 @@ const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', 10);
 
 // OTP hashing and comparison live in utils/otp.js (shared with the email change, #12).
 
-authRouter.post('/signup', validateWith(signupValidation), signupLimiter, async (req, res) => {
+authRouter.post('/signup', validate({ body: signupBody }), signupLimiter, async (req, res) => {
     try {
         const { firstName, lastName, gender, dob, phone, email, password } = req.body;
         const parsedDate = new Date(dob);
@@ -152,7 +138,7 @@ authRouter.post('/signup', validateWith(signupValidation), signupLimiter, async 
     }
 });
 
-authRouter.post('/login', validateWith(loginValidation), loginIpLimiter, loginAccountLimiter, loginPairLimiter, async (req, res) => {
+authRouter.post('/login', validate({ body: loginBody }), loginIpLimiter, loginAccountLimiter, loginPairLimiter, async (req, res) => {
     try {
         const { email, password } = req.body;
         const rawInput = String(email).trim();
@@ -190,7 +176,7 @@ authRouter.post('/login', validateWith(loginValidation), loginIpLimiter, loginAc
     }
 });
 
-authRouter.post('/send-reset-otp', requireValidEmail, sendOtpIpLimiter, sendOtpEmailLimiter, async (req, res) => {
+authRouter.post('/send-reset-otp', validate({ body: validEmailBody }), sendOtpIpLimiter, sendOtpEmailLimiter, async (req, res) => {
     try {
         const normalizedEmail = String(req.body?.email || '').toLowerCase().trim();
 
@@ -223,7 +209,7 @@ authRouter.post('/send-reset-otp', requireValidEmail, sendOtpIpLimiter, sendOtpE
     }
 });
 
-authRouter.post('/verify-reset-otp', verifyOtpLimiter, async (req, res) => {
+authRouter.post('/verify-reset-otp', verifyOtpLimiter, validate({ body: verifyResetOtpBody }), async (req, res) => {
     try {
         const { email, otp, newPassword } = req.body || {};
 

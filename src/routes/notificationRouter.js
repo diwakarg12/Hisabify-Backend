@@ -1,4 +1,6 @@
 const express = require('express');
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/misc');
 const userAuth = require('../middlewares/userAuth.middleware');
 const Notification = require('../models/notification.model');
 const Invitation = require('../models/invitation.model');
@@ -24,7 +26,7 @@ const pendingInvitesFor = async (userId) => {
 // GET all notifications for the logged-in user, newest first.
 // #13: ?before=<ISO date>&limit=1..50 pages through older ones (with hasMore).
 // Without either, the newest 30 as before (old PWAs).
-notificationRouter.get('/getAll', userAuth, async (req, res) => {
+notificationRouter.get('/getAll', userAuth, validate({ query: schema.notificationListQuery }), async (req, res) => {
   try {
     const loggedInUser = req.user;
     const filter = { recipient: loggedInUser._id };
@@ -84,7 +86,7 @@ notificationRouter.get('/unread-count', userAuth, async (req, res) => {
 });
 
 // Mark single notification as read
-notificationRouter.put('/markAsRead/:id', userAuth, async (req, res) => {
+notificationRouter.put('/markAsRead/:id', userAuth, validate({ params: schema.notificationParams }), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidId(id)) {
@@ -143,7 +145,7 @@ notificationRouter.delete('/read', userAuth, async (req, res) => {
 });
 
 // Delete a notification
-notificationRouter.delete('/:id', userAuth, async (req, res) => {
+notificationRouter.delete('/:id', userAuth, validate({ params: schema.notificationParams }), async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidId(id)) {

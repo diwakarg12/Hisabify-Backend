@@ -1,7 +1,8 @@
 const express = require('express');
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/expense');
 const userAuth = require('../middlewares/userAuth.middleware');
 const Expense = require('../models/expense.model');
-const Group = require('../models/group.model');
 const SplitExpense = require('../models/splitExpense.model');
 const { isAllowedImageDataUri } = require('../utils/apiValidation');
 const { assertGroupMember, isGroupMember, isValidId } = require('../utils/groupAccess');
@@ -521,7 +522,7 @@ const loadModifiableExpense = async (req, res, verb) => {
 };
 
 // ─── EDIT EXPENSE / SETTLEMENT ────────────────────────────────────────────────────
-expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
+expenseRouter.patch('/edit/:expenseId', userAuth, validate({ params: schema.expenseParams, body: schema.editBody }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         if (!loggedInUser || !loggedInUser._id) {
@@ -705,7 +706,7 @@ expenseRouter.patch('/edit/:expenseId', userAuth, async (req, res) => {
 });
 
 // ─── DELETE EXPENSE / SETTLEMENT ──────────────────────────────────────────────────
-expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
+expenseRouter.delete('/delete/:expenseId', userAuth, validate({ params: schema.expenseParams }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         if (!loggedInUser || !loggedInUser._id) {
@@ -782,10 +783,10 @@ expenseRouter.delete('/delete/:expenseId', userAuth, async (req, res) => {
     }
 });
 
-expenseRouter.post('/add', userAuth, addExpenseHandler);
-expenseRouter.post('/add/:groupId', userAuth, addExpenseHandler);
-expenseRouter.get('/getAllExpense', userAuth, getAllExpenseHandler);
-expenseRouter.get('/getAllExpense/:groupId', userAuth, getAllExpenseHandler);
+expenseRouter.post('/add', userAuth, validate({ body: schema.addBody }), addExpenseHandler);
+expenseRouter.post('/add/:groupId', userAuth, validate({ body: schema.addBody, params: schema.optionalGroupParams }), addExpenseHandler);
+expenseRouter.get('/getAllExpense', userAuth, validate({ query: schema.listQuery }), getAllExpenseHandler);
+expenseRouter.get('/getAllExpense/:groupId', userAuth, validate({ query: schema.listQuery, params: schema.optionalGroupParams }), getAllExpenseHandler);
 
 // ─── CHANGE STAMP (#9) ───────────────────────────────────────────────────────────
 // "<rows>:<latest updatedAt>" over all rows of the list, deleted ones included:
@@ -818,6 +819,6 @@ const stampHandler = async (req, res) => {
     }
 };
 expenseRouter.get('/stamp', userAuth, stampHandler);
-expenseRouter.get('/stamp/:groupId', userAuth, stampHandler);
+expenseRouter.get('/stamp/:groupId', userAuth, validate({ params: schema.optionalGroupParams }), stampHandler);
 
 module.exports = expenseRouter;

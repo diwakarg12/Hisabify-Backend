@@ -1,4 +1,6 @@
 const express = require('express')
+const { validate } = require('../middlewares/validate.middleware');
+const schema = require('../schemas/misc');
 const Message = require("../models/message.model");
 const userAuth = require('../middlewares/userAuth.middleware');
 const logEvent = require('../utils/logger')
@@ -9,7 +11,7 @@ const messageRouter = express.Router();
 const MAX_TITLE = 150;
 const MAX_MESSAGE = 5000;
 
-messageRouter.post("/send", userAuth, async (req, res) => {
+messageRouter.post("/send", userAuth, validate({ body: schema.messageSendBody }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         if (!loggedInUser?._id) {
@@ -48,7 +50,7 @@ messageRouter.post("/send", userAuth, async (req, res) => {
     }
 })
 
-messageRouter.delete("/delete/:id", userAuth, async (req, res) => {
+messageRouter.delete("/delete/:id", userAuth, validate({ params: schema.messageParams }), async (req, res) => {
     try {
         const loggedInUser = req.user;
         const { id } = req.params;
