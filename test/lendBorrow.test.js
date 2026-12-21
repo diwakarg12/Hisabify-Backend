@@ -97,7 +97,7 @@ const B = new Types.ObjectId();
 const C = new Types.ObjectId();
 const users = new Map([
     [String(A), { firstName: 'Asha', lastName: 'K' }],
-    [String(B), { firstName: 'Bala', lastName: '' }],
+    [String(B), { firstName: 'Bala', lastName: '', profile: 'https://res.cloudinary.com/x/image/upload/b.jpg' }],
 ]);
 
 test('viewFor: one shared record reads opposite for each side', () => {
@@ -125,6 +125,9 @@ test('viewFor: one shared record reads opposite for each side', () => {
     assert.equal(vb.createdByMe, false);
     assert.equal(vb.createdByName, 'Asha K');
     assert.equal(viewFor(rec, C, users), null);
+    // #16: the contact's profile photo, only when they have one.
+    assert.equal(va.counterparty.photo, 'https://res.cloudinary.com/x/image/upload/b.jpg');
+    assert.equal(vb.counterparty.photo, null);
 });
 
 test('viewFor: private, former member and linked records', () => {
@@ -153,6 +156,13 @@ test('viewFor: private, former member and linked records', () => {
     const g = viewFor(gone, A, users);
     assert.equal(g.counterparty.name, 'Old Name');
     assert.equal(g.counterparty.accountDeleted, true);
+    assert.equal(g.counterparty.photo, null);
+    // The model's stock picture is not a photo.
+    const stock = new Map([
+        [String(C), { firstName: 'C', profile: 'https://cdn.vectorstock.com/i/2000v/51/87/x.avif' }],
+    ]);
+    assert.equal(viewFor(gone, A, stock).counterparty.photo, null);
+    assert.equal(v.counterparty.photo, null);
 
     const gid = new Types.ObjectId();
     const linked = { ...gone, source: { kind: 'settlement', groupId: gid, expenseId: new Types.ObjectId() } };

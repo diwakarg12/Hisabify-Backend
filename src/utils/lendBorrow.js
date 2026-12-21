@@ -117,9 +117,14 @@ const cleanName = (name) => {
     return t;
 };
 
+// The User model fills `profile` with a stock picture; that is not their photo,
+// so the client shows initials instead (#16).
+const STOCK_PHOTO = /^https:\/\/cdn\.vectorstock\.com\//;
+const ownPhoto = (u) => (u?.profile && !STOCK_PHOTO.test(u.profile) ? u.profile : null);
+
 const fullNameOf = (u) => (u ? `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'A member' : null);
 
-// One record as user `meId` sees it. `users` maps id → { firstName, lastName }
+// One record as user `meId` sees it. `users` maps id → { firstName, lastName, profile }
 // (current names), `groups` maps id → groupName. Returns null if meId is not
 // on the record.
 const viewFor = (rec, meId, users = new Map(), groups = new Map()) => {
@@ -154,6 +159,8 @@ const viewFor = (rec, meId, users = new Map(), groups = new Map()) => {
             userId: otherId,
             name,
             phone: other?.phone || null,
+            // Profile photo of a contact with a live account (#16), else null.
+            photo: ownPhoto(otherUser),
             hasAccount: !!otherId,
             accountDeleted: !!otherId && !otherUser,
         },
@@ -184,6 +191,7 @@ const legacyView = (exp) => {
             userId: null,
             name,
             phone: null,
+            photo: null,
             hasAccount: false,
             accountDeleted: false,
         },

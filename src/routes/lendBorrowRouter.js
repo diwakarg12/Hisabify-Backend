@@ -79,7 +79,7 @@ const loadNames = async (records) => {
     const [users, groups] = await Promise.all([
         userIds.size
             ? User.find({ _id: { $in: [...userIds] } })
-                  .select('firstName lastName')
+                  .select('firstName lastName profile')
                   .lean()
             : [],
         groupIds.size
