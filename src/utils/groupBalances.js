@@ -109,7 +109,8 @@ const monthOf = (exp) => {
     return null;
 };
 
-// Spending in one month (settlements excluded, rows without splits skipped).
+// Spending in one month, or in all months when monthKey is null
+// (settlements excluded, rows without splits skipped).
 // Returns rupees: totalSpend, and per party what they paid and their share.
 // New rows are added in whole paise, old rows as before.
 const computeMonthStats = (ledger, monthKey) => {
@@ -120,7 +121,7 @@ const computeMonthStats = (ledger, monthKey) => {
 
     for (const { exp, split } of ledger?.rows || []) {
         if (!split?.splits?.length) continue;
-        if (monthOf(exp) !== monthKey) continue;
+        if (monthKey && monthOf(exp) !== monthKey) continue;
         if (resolveType(exp, split) === 'settlement') continue;
         const exact = isExactRow(exp, split);
         if (exact) totalPaise += exp.amountPaise;

@@ -184,3 +184,40 @@ test('summary nets each group separately', () => {
         monthTotals: { groupShare: 15.5, groupPaid: 7 },
     });
 });
+
+test('#15: all-time spending per party and the month balance (paid - share)', () => {
+    const all = computeMonthStats(ledger, null);
+    const nov = computeMonthStats(ledger, '2026-11');
+    const dec = computeMonthStats(ledger, '2026-12');
+    // All months cover at least November + December; settlements still excluded.
+    assert.ok(all.totalSpend >= dec.totalSpend + nov.totalSpend);
+    assert.ok(all.paid.get(k(me)) >= dec.paid.get(k(me)));
+    assert.ok(all.paid.get(g) >= nov.paid.get(g));
+
+    const { net } = computeNetsFromLedger(ledger);
+    const view = buildGroupBalanceView({
+        group,
+        nets: net,
+        usersById,
+        meKey: k(me),
+        monthStats: dec,
+        allTimeStats: all,
+        nameHints: nameHintsFromLedger(ledger),
+    });
+    const byKey = new Map(view.parties.map((p) => [p.key, p]));
+    const meP = byKey.get(k(me));
+    assert.deepEqual(meP.month, { paid: 300, share: 110, net: 190 });
+    assert.equal(byKey.get(k(bob)).month.net, Math.round((20 - dec.share.get(k(bob))) * 100) / 100);
+    assert.equal(meP.allTime.paid, Math.round(all.paid.get(k(me)) * 100) / 100);
+    assert.deepEqual(view.allTime, {
+        totalSpend: Math.round(all.totalSpend * 100) / 100,
+        myPaid: meP.allTime.paid,
+        myShare: meP.allTime.share,
+    });
+    // Old fields are unchanged.
+    assert.deepEqual(view.month, { totalSpend: 320, myPaid: 300, myShare: 110 });
+    // Without stats, no extra fields.
+    const plain = buildGroupBalanceView({ group, nets: net, usersById, meKey: k(me) });
+    assert.equal(plain.allTime, undefined);
+    assert.equal(plain.parties[0].allTime, undefined);
+});

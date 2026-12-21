@@ -14,7 +14,8 @@ const partyFromKey = (key) =>
 
 // One group's balances, ready for the client.
 // nets: Map<key, rupees> from computeNetsFromLedger; netsPaise (optional) the
-// same in whole paise, used when given. monthStats is optional.
+// same in whole paise, used when given. monthStats and allTimeStats (from
+// computeMonthStats with a month / with null) are optional.
 const buildGroupBalanceView = ({
     group,
     nets,
@@ -22,6 +23,7 @@ const buildGroupBalanceView = ({
     usersById,
     meKey,
     monthStats = null,
+    allTimeStats = null,
     nameHints = new Map(),
 }) => {
     const paiseOf = (key) => (netsPaise ? netsPaise.get(key) || 0 : toPaise(nets.get(key) || 0));
@@ -29,9 +31,10 @@ const buildGroupBalanceView = ({
     (group.members || []).forEach((m) => keys.add(`u:${String(m?._id || m)}`));
     (group.dummyMembers || []).forEach((d) => keys.add(`d:${String(d._id)}`));
     nets.forEach((_, k) => keys.add(k));
-    if (monthStats) {
-        monthStats.paid.forEach((_, k) => keys.add(k));
-        monthStats.share.forEach((_, k) => keys.add(k));
+    for (const stats of [monthStats, allTimeStats]) {
+        if (!stats) continue;
+        stats.paid.forEach((_, k) => keys.add(k));
+        stats.share.forEach((_, k) => keys.add(k));
     }
 
     const parties = [...keys].map((key) => {
@@ -56,7 +59,20 @@ const buildGroupBalanceView = ({
             netPaise,
         };
         if (monthStats) {
-            party.month = { paid: rupees(monthStats.paid.get(key)), share: rupees(monthStats.share.get(key)) };
+            const paidPaise = toPaise(monthStats.paid.get(key) || 0);
+            const sharePaise = toPaise(monthStats.share.get(key) || 0);
+            // net: this month's spending only (paid - share); settlements are not counted.
+            party.month = {
+                paid: fromPaise(paidPaise),
+                share: fromPaise(sharePaise),
+                net: fromPaise(paidPaise - sharePaise),
+            };
+        }
+        if (allTimeStats) {
+            party.allTime = {
+                paid: rupees(allTimeStats.paid.get(key)),
+                share: rupees(allTimeStats.share.get(key)),
+            };
         }
         return party;
     });
@@ -110,6 +126,13 @@ const buildGroupBalanceView = ({
             myShare: rupees(monthStats.share.get(meKey)),
         };
     }
+    if (allTimeStats) {
+        view.allTime = {
+            totalSpend: rupees(allTimeStats.totalSpend),
+            myPaid: rupees(allTimeStats.paid.get(meKey)),
+            myShare: rupees(allTimeStats.share.get(meKey)),
+        };
+    }
     return view;
 };
 
@@ -127,6 +150,7 @@ const buildBalanceViews = async (groups, userId, month = null) => {
             nets: net,
             netsPaise: netPaise,
             monthStats: month ? computeMonthStats(ledger, month) : null,
+            allTimeStats: computeMonthStats(ledger, null),
             nameHints: nameHintsFromLedger(ledger),
         };
     });
@@ -135,7 +159,9 @@ const buildBalanceViews = async (groups, userId, month = null) => {
     for (const c of computed) {
         (c.group.members || []).forEach((m) => userIds.push(String(m?._id || m)));
         const keys = [...c.nets.keys()];
-        if (c.monthStats) keys.push(...c.monthStats.paid.keys(), ...c.monthStats.share.keys());
+        for (const stats of [c.monthStats, c.allTimeStats]) {
+            if (stats) keys.push(...stats.paid.keys(), ...stats.share.keys());
+        }
         keys.forEach((k) => k.startsWith('u:') && userIds.push(k.slice(2)));
     }
     const usersById = await loadUsers(userIds);
