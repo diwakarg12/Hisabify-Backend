@@ -20,7 +20,8 @@ const sendMail = async ({ to, subject, html }) => {
         auth: { user: emailUser, pass: emailPass },
     });
 
-    await transporter.sendMail({ from: emailUser, to, subject, html });
+    // Shown as "Hisabify" in the inbox; the address is still the Gmail account.
+    await transporter.sendMail({ from: `Hisabify <${emailUser}>`, to, subject, html });
 };
 
 const escapeHtml = (s) =>
